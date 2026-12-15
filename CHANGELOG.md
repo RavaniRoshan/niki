@@ -93,6 +93,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A worker thread that exits without finishing its turn is no longer a silent
+  void. Submitting a prompt to a dead worker now reports "the worker stopped;
+  this prompt was not sent" instead of dropping or queueing it, and a session
+  whose worker died mid-turn is freed on the next drain with its turn closed
+  as failed, instead of staying busy forever and holding the workspace's
+  writer permit.
 - Queued same-root writers no longer stall each other. A submission made
   while another session in the same workspace was writing was marked busy
   before it was held, so two waiting sessions each saw the other as the
