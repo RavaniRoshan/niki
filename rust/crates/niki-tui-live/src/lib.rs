@@ -55,4 +55,4 @@ pub use transcript_overlay::TranscriptOverlay;
 pub use ui::{PLACEHOLDER, draw};
 pub use usage::CommandUsage;
 pub use worker::{SessionParts, WorkerEvent, WorkerHandle};
-pub use workspace::{Band, Pane, RailEntry, WorkspaceState};
+pub use workspace::{Band, Inspector, Pane, RailEntry, WorkspaceState};

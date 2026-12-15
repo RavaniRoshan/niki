@@ -370,6 +370,7 @@ impl App {
             None | Some("" | "empty") => Some(Command::OpenSide {
                 history: Vec::new(),
                 stored: Vec::new(),
+                report: niki_agent::ReplayReport::default(),
                 evidence: None,
                 label: "empty context".to_owned(),
             }),
@@ -385,6 +386,7 @@ impl App {
                         "Context shared from the parent session:\n{text}"
                     ))],
                     stored: Vec::new(),
+                    report: niki_agent::ReplayReport::default(),
                     evidence: Some(text),
                     label: "selected evidence".to_owned(),
                 })
@@ -396,7 +398,7 @@ impl App {
                     );
                     return None;
                 };
-                let Some((stored, history, _cwd)) = self.session_seed(&id) else {
+                let Some((stored, history, _cwd, report)) = self.session_seed(&id) else {
                     self.transcript
                         .push_notice("could not read this session for a snapshot");
                     return None;
@@ -404,6 +406,7 @@ impl App {
                 Some(Command::OpenSide {
                     history,
                     stored,
+                    report,
                     evidence: None,
                     label: format!("snapshot of {id}"),
                 })

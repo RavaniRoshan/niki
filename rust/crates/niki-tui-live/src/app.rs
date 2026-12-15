@@ -466,6 +466,9 @@ pub enum Command {
         history: Vec<Message>,
         /// Stored rows to replay into its transcript, for a snapshot.
         stored: Vec<niki_session::Message>,
+        /// What the rebuild lost in the snapshot, so the side view warns
+        /// exactly as a reloaded view does.
+        report: niki_agent::ReplayReport,
         /// Evidence text to show as the first side-session row, when shared.
         evidence: Option<String>,
         /// What the side session's notice line calls its context.

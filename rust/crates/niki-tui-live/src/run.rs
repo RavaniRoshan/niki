@@ -367,6 +367,7 @@ impl SessionSupervisor {
         &mut self,
         history: Vec<Message>,
         stored: Vec<niki_session::Message>,
+        report: niki_agent::ReplayReport,
         evidence: Option<String>,
         label: &str,
     ) -> bool {
@@ -408,7 +409,14 @@ impl SessionSupervisor {
             Some(text) => app.seed_evidence(text, label),
             None => {
                 if !stored.is_empty() {
-                    app.seed_history(&stored);
+                    // One restore operation, the one `/resume` runs: the side
+                    // view warns about unfinished calls and missing media
+                    // instead of replaying a stopped call as if it finished.
+                    let id = label
+                        .strip_prefix("snapshot of ")
+                        .unwrap_or_default()
+                        .to_owned();
+                    app.restore_stored(&id, &stored, &report);
                 }
                 app.transcript.push_notice(format!("side session: {label}"));
             }
@@ -450,7 +458,7 @@ impl SessionSupervisor {
                 let app = self.active_app();
                 app.session_seed(id)
             };
-            if let Some((stored, history, seed_cwd)) = seeded {
+            if let Some((stored, history, seed_cwd, report)) = seeded {
                 let (model, mode, cwd) = {
                     let app = self.active_app();
                     (
@@ -474,7 +482,11 @@ impl SessionSupervisor {
                     let (mut app, worker) = factory.create(seed);
                     app.set_supervised(true);
                     app.set_processes(worker.processes());
-                    app.seed_history(&stored);
+                    // One restore operation, the one `/resume` runs: the
+                    // seeded view warns about unfinished calls and missing
+                    // media and reuses the saved view state, exactly as a
+                    // reloaded view does.
+                    app.restore_stored(id, &stored, &report);
                     app.transcript
                         .push_notice(format!("resumed {id} as a live session"));
                     if !history.is_empty() {
@@ -799,10 +811,11 @@ impl SessionSupervisor {
             Command::OpenSide {
                 history,
                 stored,
+                report,
                 evidence,
                 label,
             } => {
-                self.open_side(history, stored, evidence, &label);
+                self.open_side(history, stored, report, evidence, &label);
                 Routed::None
             }
             Command::Copy(text) => Routed::Copy(text),

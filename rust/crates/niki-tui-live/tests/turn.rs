@@ -1780,6 +1780,7 @@ fn what_compaction_archived_is_still_recallable_after_a_model_switch() {
 struct ScriptedFactory {
     ctx: ToolContext,
     turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    store_path: std::path::PathBuf,
 }
 
 impl SessionFactory for ScriptedFactory {
@@ -1806,6 +1807,10 @@ impl SessionFactory for ScriptedFactory {
             mode: seed.mode,
             cwd: seed.cwd.clone(),
         });
+        app.attach_sessions_for(
+            niki_session::SessionStore::open(&self.store_path).expect("store"),
+            seed.session_id.as_deref(),
+        );
         app.set_processes(worker.processes());
         (app, worker)
     }
@@ -1866,6 +1871,7 @@ fn two_live_sessions_apply_their_output_to_their_own_views() {
     let factory = ScriptedFactory {
         ctx,
         turns: Arc::clone(&side_turns),
+        store_path: workspace.path().join("factory-sessions.db"),
     };
     let mut supervisor = SessionSupervisor::new(
         app(workspace.path()),
@@ -1877,7 +1883,13 @@ fn two_live_sessions_apply_their_output_to_their_own_views() {
     // Start the main session, then switch away before draining: its answer
     // must still land in its own view, never in the side view.
     assert!(supervisor.submit_active("main question".to_owned()));
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context",));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "empty context"
+    ));
     assert_eq!(supervisor.session_count(), 2);
     assert_eq!(supervisor.active_index(), 1);
     drain_until(&mut supervisor, "main answer", |sup| {
@@ -1953,11 +1965,18 @@ fn an_approval_waits_in_its_own_session_and_answers_exactly_once() {
         Some(Arc::new(ScriptedFactory {
             ctx,
             turns: Arc::clone(&side_turns),
+            store_path: workspace.path().join("factory-sessions.db"),
         })),
         2,
     );
 
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context"));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "empty context"
+    ));
     type_into(supervisor.active_app_mut(), "run it");
     let command = supervisor
         .active_app_mut()
@@ -2037,6 +2056,7 @@ fn a_write_cap_turn_waits_for_the_other_same_root_writer() {
         Some(Arc::new(ScriptedFactory {
             ctx,
             turns: Arc::clone(&side_turns),
+            store_path: workspace.path().join("factory-sessions.db"),
         })),
         2,
     );
@@ -2044,7 +2064,13 @@ fn a_write_cap_turn_waits_for_the_other_same_root_writer() {
     // Main (gated) runs; a side submit through the gate must be held, not
     // started, while the same-root writer is busy.
     assert!(supervisor.submit_active("main question".to_owned()));
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context"));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "empty context"
+    ));
     assert!(supervisor.submit_active("side question".to_owned()));
     // Give the side worker a moment: held means its provider is untouched.
     std::thread::sleep(Duration::from_millis(150));
@@ -2177,9 +2203,21 @@ fn two_waiting_sessions_do_not_stall_each_other_after_the_writer_finishes() {
 
     // A runs (gated); B and C are submitted while it runs: both must be held.
     assert!(supervisor.submit_active("a prompt".to_owned()));
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "b"));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "b"
+    ));
     assert!(supervisor.submit_active("b prompt".to_owned()));
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "c"));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "c"
+    ));
     assert!(supervisor.submit_active("c prompt".to_owned()));
     std::thread::sleep(Duration::from_millis(150));
     supervisor.drain();
@@ -2240,7 +2278,13 @@ fn cancelling_a_waiting_submission_never_dispatches_it() {
 
     // A runs; the side submission waits behind it.
     assert!(supervisor.submit_active("a prompt".to_owned()));
-    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "side"));
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "side"
+    ));
     assert!(supervisor.submit_active("side prompt".to_owned()));
     std::thread::sleep(Duration::from_millis(150));
     supervisor.drain();
@@ -2555,4 +2599,201 @@ fn a_worker_that_dies_mid_turn_frees_the_session() {
         sup.app_at(0)
             .is_some_and(|app| rows_text(app).contains("recovered"))
     });
+}
+
+#[test]
+fn a_seeded_switch_restores_the_session_the_way_a_reload_does() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let store_path = workspace.path().join("sessions.db");
+    // Save one session with a finished turn and one tool call whose tool_end
+    // never lands: the reopen must warn about it.
+    let id = {
+        let mut earlier = app(workspace.path());
+        earlier.attach_sessions(niki_session::SessionStore::open(&store_path).expect("store"));
+        let session = earlier.session_id().expect("a session row").to_owned();
+        type_into(&mut earlier, "remember this");
+        let _ = earlier.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        earlier.apply(AgentEvent::Text("an answer worth keeping".to_owned()));
+        let outcome = niki_agent::RunOutcome {
+            text: "an answer worth keeping".to_owned(),
+            steps: 1,
+            tool_calls: 0,
+            stop: StopReason::EndTurn,
+            usage: Usage {
+                input_tokens: 12,
+                output_tokens: 5,
+            },
+        };
+        let _ = earlier.finish(Ok(outcome));
+        // A tool call whose tool_end never lands, on the newest journaled
+        // turn — what a crash mid-call leaves behind.
+        {
+            let store =
+                niki_session::SessionStore::open(&store_path).expect("store for the journal");
+            store
+                .append_event(
+                    &niki_session::SessionId::from_text(&session),
+                    2,
+                    "tool_start",
+                    Some("2.1"),
+                    Some("shell"),
+                    "{}",
+                )
+                .expect("a tool call that never ends");
+        }
+        session
+    };
+
+    // The supervisor's main view has no store of its own beyond the factory's;
+    // the seeded switch must read the same saved rows and view.
+    let side_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("side answer")])));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::new(Mutex::new(VecDeque::new())),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let factory = ScriptedFactory {
+        ctx,
+        turns: Arc::clone(&side_turns),
+        store_path: store_path.clone(),
+    };
+    let mut main_app = app(workspace.path());
+    main_app.attach_sessions(niki_session::SessionStore::open(&store_path).expect("store"));
+    let mut supervisor = SessionSupervisor::new(main_app, main_worker, Some(Arc::new(factory)), 2);
+
+    assert!(
+        supervisor.switch_to(&id),
+        "a saved session under the live cap seeds into a new live session"
+    );
+    assert_eq!(supervisor.active_index(), 1, "the switch moved the view");
+    let seeded = supervisor.active_app();
+    assert_eq!(
+        seeded.session_id(),
+        Some(id.as_str()),
+        "the seeded view adopts the session"
+    );
+    let rows = rows_text(seeded);
+    assert!(
+        rows.contains("an answer worth keeping"),
+        "the stored rows replay into the seeded view: {rows}"
+    );
+    assert!(
+        rows.contains("the previous turn stopped during shell"),
+        "the seeded view warns about the unfinished call exactly as a reload does: {rows}"
+    );
+    assert_eq!(
+        seeded.status.turn,
+        TurnState::Idle,
+        "a seeded view is not mid-turn"
+    );
+}
+
+#[test]
+fn a_snapshot_side_view_warns_about_what_the_rebuild_lost() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let store_path = workspace.path().join("sessions.db");
+    let id = {
+        let mut earlier = app(workspace.path());
+        earlier.attach_sessions(niki_session::SessionStore::open(&store_path).expect("store"));
+        let session = earlier.session_id().expect("a session row").to_owned();
+        type_into(&mut earlier, "parent prompt");
+        let _ = earlier.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        earlier.apply(AgentEvent::Text("parent answer".to_owned()));
+        let outcome = niki_agent::RunOutcome {
+            text: "parent answer".to_owned(),
+            steps: 1,
+            tool_calls: 0,
+            stop: StopReason::EndTurn,
+            usage: Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+            },
+        };
+        let _ = earlier.finish(Ok(outcome));
+        // A tool call whose tool_end never lands, on the newest journaled
+        // turn — what a crash mid-call leaves behind.
+        {
+            let store =
+                niki_session::SessionStore::open(&store_path).expect("store for the journal");
+            store
+                .append_event(
+                    &niki_session::SessionId::from_text(&session),
+                    2,
+                    "tool_start",
+                    Some("2.1"),
+                    Some("shell"),
+                    "{}",
+                )
+                .expect("a tool call that never ends");
+        }
+        session
+    };
+
+    let parent_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("parent run")])));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&parent_turns),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let factory = ScriptedFactory {
+        ctx,
+        turns: Arc::new(Mutex::new(VecDeque::from(vec![text_turn(
+            "snapshot answer",
+        )]))),
+        store_path: store_path.clone(),
+    };
+    let mut main_app = app(workspace.path());
+    main_app.attach_sessions(niki_session::SessionStore::open(&store_path).expect("store"));
+    let mut supervisor = SessionSupervisor::new(main_app, main_worker, Some(Arc::new(factory)), 2);
+
+    // A snapshot needs a saved parent: the seeded side view carries the
+    // parent's rows and the same unfinished-call warning a reload shows.
+    let seed = supervisor.active_app().session_seed(&id).expect("seed");
+    assert!(
+        supervisor.open_side(
+            seed.1.clone(),
+            seed.0.clone(),
+            seed.3,
+            None,
+            &format!("snapshot of {id}"),
+        ),
+        "the supervisor seeds a snapshot side view"
+    );
+    assert_eq!(supervisor.active_index(), 1);
+    let rows = rows_text(supervisor.active_app());
+    assert!(
+        rows.contains("parent answer"),
+        "the snapshot replays the parent's rows: {rows}"
+    );
+    assert!(
+        rows.contains("the previous turn stopped during shell"),
+        "the snapshot warns about the unfinished call as a reload does: {rows}"
+    );
+    assert!(
+        !rows.contains("an answer worth keeping"),
+        "an unrelated session's rows stay out"
+    );
+    let _ = id;
 }
