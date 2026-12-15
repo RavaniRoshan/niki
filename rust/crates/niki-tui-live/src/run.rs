@@ -44,6 +44,9 @@ const IDLE_WAIT: Duration = Duration::from_secs(60);
 const STATUS_SCRIPT_WAIT: Duration = Duration::from_millis(50);
 /// How often an idle loop checks for a finished `/diff` collection.
 const DIFF_WAIT: Duration = Duration::from_millis(20);
+/// How often an idle loop checks for a finished document load. The plan's
+/// bound: a load's answer is on screen within two seconds without a keypress.
+const FILE_WAIT: Duration = Duration::from_millis(100);
 /// Most lines the conversation leaves in the terminal when the app closes.
 const EXIT_RECORD_LINES: usize = 400;
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
@@ -846,6 +849,28 @@ fn session_label(app: &App) -> String {
         .map_or_else(|| "side session".to_owned(), str::to_owned)
 }
 
+/// How long one pass of the event loop waits for input.
+///
+/// A turn animates on its own clock; a `/diff` collection, a document load
+/// and a `[status_line]` program each answer through a poll, so each gets a
+/// wait short enough that its answer reaches the screen without a keypress.
+/// An idle screen sleeps the full idle period and redraws nothing.
+fn idle_wait(busy: bool, pending: bool, loading: bool, script: bool) -> Duration {
+    if busy {
+        motion::LOADING_INTERVAL
+    } else if pending {
+        DIFF_WAIT
+    } else if loading {
+        // A document load must land without a keypress: poll it on its
+        // own clock instead of sleeping the idle period away.
+        FILE_WAIT
+    } else if script {
+        STATUS_SCRIPT_WAIT
+    } else {
+        IDLE_WAIT
+    }
+}
+
 fn same_root(left: &str, right: &str) -> bool {
     let canon = |path: &str| {
         PathBuf::from(path)
@@ -868,6 +893,7 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
         let mut changed = supervisor.drain();
         let mut any_busy = false;
         let mut any_pending = false;
+        let mut any_loading = false;
         for slot in &mut supervisor.sessions {
             if slot.app.status.turn.is_busy() {
                 slot.app.tick();
@@ -875,6 +901,7 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
                 changed = true;
             }
             any_pending |= slot.app.diff_pending() || slot.app.takes_running();
+            any_loading |= slot.app.files_loading();
             if slot.app.poll_diff()
                 || slot.app.poll_takes()
                 || slot.app.poll_file()
@@ -904,15 +931,12 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
             show_title(supervisor.active_app(), &mut title);
         }
 
-        let wait = if any_busy {
-            motion::LOADING_INTERVAL
-        } else if any_pending {
-            DIFF_WAIT
-        } else if supervisor.active_app().status_script_pending() {
-            STATUS_SCRIPT_WAIT
-        } else {
-            IDLE_WAIT
-        };
+        let wait = idle_wait(
+            any_busy,
+            any_pending,
+            any_loading,
+            supervisor.active_app().status_script_pending(),
+        );
         if !event::poll(wait)? {
             continue;
         }
@@ -1019,6 +1043,29 @@ fn exit_code(app: &App) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_load_wakes_the_idle_loop_within_two_seconds() {
+        assert_eq!(
+            idle_wait(false, false, true, false),
+            FILE_WAIT,
+            "a load in flight must be polled on its own clock"
+        );
+        assert!(
+            FILE_WAIT <= Duration::from_secs(2),
+            "the plan's bound: a load is on screen within two seconds, without a keypress"
+        );
+        // The other states keep their own clocks.
+        assert_eq!(
+            idle_wait(true, false, false, false),
+            motion::LOADING_INTERVAL
+        );
+        assert_eq!(idle_wait(false, true, false, false), DIFF_WAIT);
+        assert_eq!(idle_wait(false, false, false, true), STATUS_SCRIPT_WAIT);
+        assert_eq!(idle_wait(false, false, false, false), IDLE_WAIT);
+        // Precedence: a running turn beats everything else.
+        assert_eq!(idle_wait(true, true, true, true), motion::LOADING_INTERVAL);
+    }
 
     #[test]
     fn the_screen_enables_bracketed_paste_and_disables_it_on_the_way_out() {

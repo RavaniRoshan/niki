@@ -1051,6 +1051,13 @@ impl App {
             .is_some_and(crate::takes::TakeSet::running)
     }
 
+    /// Whether any document load is still in flight, so the loop wakes for
+    /// its answer instead of sleeping a full idle period between keystrokes.
+    #[must_use]
+    pub fn files_loading(&self) -> bool {
+        !self.file_jobs.is_empty()
+    }
+
     /// Report takes that finished since the last poll; `true` when one did.
     pub fn poll_takes(&mut self) -> bool {
         let Some(set) = self.takes.as_mut() else {
