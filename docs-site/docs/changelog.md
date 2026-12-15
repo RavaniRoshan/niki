@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 15b19cb1211c053166de01890239088b76590a870954f021d4c8cbd55f7388cc
+  source-sha256: 5c4ae5ab4a9410c4b933f3233d3ee7b22051ae6d69423ac957e90b934ef07a62
 -->
 # Changelog
 
@@ -121,7 +121,6 @@ The product is a single Rust binary, distributed as one archive per platform.
   retry after the fault is cleared writes the record once instead of
   duplicating it. The turn stays marked unsaved on screen, with the draft and
   transcript untouched.
-
 - A turn stopped by its step or output limit now closes as `incomplete`
   everywhere: the terminal's closing line and title, the session journal
   (`step_limit`/`max_tokens` instead of `end_turn`), the rail, and the
@@ -133,6 +132,33 @@ The product is a single Rust binary, distributed as one archive per platform.
   surface names the same reason the loop reported.
 - A `task` or `tasks` child's hooks now receive the session's `session_id`;
   they were sent without one.
+- Resuming a saved session now rebuilds it through one restore operation
+  (`App::restore_stored`), the way `/resume` and a seeded side session both
+  use. The full reset list applies — unfinished-turn warning, workspace view
+  restore and resume notice included — so a session opened as a side view or
+  from the palette reads the same warnings and carries the same replay report
+  (`rows applied`, `images the store could not find`) as a resume from the
+  rail, instead of a shorter path that silently skipped them.
+- A document load that lands while the event loop idles now wakes the loop
+  within two seconds instead of waiting for a keypress. The idle wait
+  decision (`busy`, pending diff, loading document, status script) lives in
+  one tested function, and a load in flight polls on its own 100 ms clock.
+- A check's evidence now binds to the tree it ran against. Every shell check
+  records a digest of `git HEAD` and `git status` beside the edit serial, so
+  an external edit or a branch switch — which no edit serial sees — marks the
+  check stale in the checks pane (a red header asks for a rerun before the
+  result is trusted), in the detail line, and in the review summary's count.
+  A check whose working directory is outside a repository records no digest
+  and reads `unverified`: nothing can compare its inputs, so a bare exit is
+  never claimed as proof. The digest is probed when a check records and
+  refreshed by the run loop at most once a second; a frame never runs `git`.
+- `/debug` now shows where a turn's wall time went: total, provider first
+  output, shell process time over the turn's calls, and the session-store
+  commit — every number a clock the loop or the worker already kept, with
+  queue depth, document loads in flight and peak resident memory (Linux
+  `VmHWM`; "unknown" elsewhere). No conversation content is recorded; the
+  counters live in the screen's memory and print only when you run
+  `/debug`.
 
 ## [2.10.0] - 2026-12-02
 
