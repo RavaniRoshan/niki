@@ -12,6 +12,9 @@ pub enum TurnState {
     Working,
     /// The turn is waiting for the person to approve a command.
     Waiting,
+    /// The turn stopped short of its own end: a step or output limit. What it
+    /// produced is kept, and it is not a finished turn.
+    Incomplete,
     /// The person stopped the turn; what it produced is still on screen.
     Cancelled,
     /// The turn ended on a provider failure.
@@ -26,6 +29,7 @@ impl TurnState {
             Self::Idle => "idle",
             Self::Working => "working",
             Self::Waiting => "waiting for you",
+            Self::Incomplete => "incomplete",
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
         }
@@ -268,6 +272,8 @@ pub fn format_compact_tokens(count: u64) -> String {
 pub enum TurnResult {
     /// The turn ended on its own terms.
     Done,
+    /// The turn stopped short of its own end: a step or output limit.
+    Incomplete,
     /// The person stopped it; what it produced is kept.
     Stopped,
     /// The turn ended on a provider or tool failure.
@@ -301,6 +307,7 @@ impl TurnSummary {
     pub fn line(&self, separator: &str) -> String {
         let mut parts = vec![match self.result {
             TurnResult::Done => "done".to_owned(),
+            TurnResult::Incomplete => "incomplete".to_owned(),
             TurnResult::Stopped => "stopped".to_owned(),
             TurnResult::Failed => "failed".to_owned(),
         }];

@@ -110,6 +110,7 @@ impl App {
                             })
                         }
                         TurnState::Failed => RailState::Failed,
+                        TurnState::Incomplete => RailState::Failed,
                         TurnState::Cancelled => RailState::Cancelled,
                         TurnState::Idle => RailState::Saved,
                     }

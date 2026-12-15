@@ -22,7 +22,8 @@ pub use graph::{
 use std::env;
 use std::sync::Arc;
 
-use niki_agent::{Agent, CancelHandle, RunOutcome, StopReason};
+use niki_agent::{Agent, CancelHandle, RunOutcome};
+use niki_provider::StopKind;
 use niki_tools::{CallOrigin, Registry, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
@@ -236,11 +237,11 @@ fn render(description: &str, step_budget: u32, outcome: &RunOutcome) -> String {
         "subagent: {description} — {} steps, {} tool calls",
         outcome.steps, outcome.tool_calls
     ));
-    match &outcome.stop {
-        StopReason::Other(reason) if reason == "cancelled" => {
+    match outcome.stop.kind() {
+        StopKind::Cancelled => {
             text.push_str("; cancelled before it finished");
         }
-        StopReason::Other(reason) if reason.starts_with("step limit") => {
+        StopKind::StepLimit => {
             text.push_str(&format!("; the step budget of {step_budget} ran out"));
         }
         _ => {}

@@ -93,6 +93,15 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A turn stopped by its step or output limit now closes as `incomplete`
+  everywhere: the terminal's closing line and title, the session journal
+  (`step_limit`/`max_tokens` instead of `end_turn`), the rail, and the
+  headless exit codes already used. A turn that ran out of steps or tokens
+  keeps its queued prompts instead of starting the next one, and the composer
+  draft stays for you to send. One shared stop classification
+  (`StopReason::kind`, `StopKind`) now feeds the terminal, the journal, the
+  JSON/JSONL output, the notify hook, delegated agents and editors, so every
+  surface names the same reason the loop reported.
 - A `task` or `tasks` child's hooks now receive the session's `session_id`;
   they were sent without one.
 

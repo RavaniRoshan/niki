@@ -2063,3 +2063,190 @@ fn a_write_cap_turn_waits_for_the_other_same_root_writer() {
     });
     assert!(rows_text(supervisor.app_at(0).expect("main")).contains("half an answer"));
 }
+
+/// Build a worker whose provider plays `turns` and then nothing, and an app
+/// with a store, so the closing journal is written where a test can read it.
+fn step_limit_worker(
+    workspace: &std::path::Path,
+    turns: Vec<Vec<StreamEvent>>,
+) -> (WorkerHandle, String) {
+    let script = Arc::new(Mutex::new(VecDeque::from(turns)));
+    let ctx = ToolContext::new(workspace).expect("workspace");
+    let build_script = Arc::clone(&script);
+    let worker = WorkerHandle::spawn_with("mock:mock-model", Mode::Auto, move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_script),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                max_steps: 1,
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let store =
+        niki_session::SessionStore::open(workspace.join("sessions.db")).expect("session store");
+    let app_session = {
+        let mut app = app(workspace);
+        app.attach_sessions(store);
+        app.session_id().expect("a session was created").to_owned()
+    };
+    (worker, app_session)
+}
+
+#[test]
+fn a_step_limited_turn_closes_incomplete_and_keeps_the_draft() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    // One tool turn the model never follows with an answer, so the run stops
+    // on the step limit.
+    let (mut worker, _session) = step_limit_worker(
+        workspace.path(),
+        vec![tool_turn("c1", "list_dir", r#"{"path":"."}"#)],
+    );
+    let mut app = app(workspace.path());
+
+    send(&mut app, &mut worker, "keep going");
+    type_into(&mut app, "the draft that must survive");
+    let mut saw_limit = false;
+    loop {
+        match worker.recv_timeout(Duration::from_secs(10)) {
+            Some(WorkerEvent::Agent(event)) => {
+                saw_limit |= matches!(event, AgentEvent::StepLimit { .. });
+                app.apply(event);
+            }
+            Some(WorkerEvent::Finished(result)) => {
+                let outcome = result.expect("a limited turn is not a failure").clone();
+                assert_eq!(
+                    outcome.stop,
+                    StopReason::Other("step limit 1 reached".to_owned())
+                );
+                let next = app.finish(Ok(outcome));
+                match worker.recv_timeout(Duration::from_secs(10)) {
+                    Some(WorkerEvent::History(messages)) => app.keep_history(&messages),
+                    other => panic!("expected the turn's history, got {other:?}"),
+                }
+                assert_eq!(
+                    next, None,
+                    "a queued draft must not start itself after a limit"
+                );
+                break;
+            }
+            Some(WorkerEvent::Context {
+                report,
+                usage,
+                announce,
+            }) => {
+                if announce {
+                    app.show_context(report, usage);
+                } else {
+                    app.set_context(report, usage);
+                }
+            }
+            Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
+            Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::History(_)) => {}
+            Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
+            Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
+            Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
+            Some(WorkerEvent::Screenshot(result)) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
+            Some(WorkerEvent::Approval { .. }) => panic!("this worker installs no approver"),
+            Some(WorkerEvent::Question { .. }) => panic!("this worker installs no asker"),
+            None => panic!("the worker went quiet before the turn finished"),
+        }
+    }
+    assert!(saw_limit, "the run announced its step limit");
+
+    assert_eq!(
+        app.status.turn,
+        TurnState::Incomplete,
+        "the screen must not call a limited turn done"
+    );
+    let rows = app.transcript.rows();
+    let summary = &rows[rows.len() - 1];
+    assert_eq!(summary.kind, RowKind::Summary);
+    assert!(
+        summary.text.starts_with("incomplete"),
+        "the closing line names the limit: {}",
+        summary.text
+    );
+    assert_eq!(
+        app.composer.text(),
+        "the draft that must survive",
+        "the draft stays for the person to send"
+    );
+}
+
+#[test]
+fn a_step_limited_turn_journals_its_limit_not_end_turn() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let (mut worker, session) = step_limit_worker(
+        workspace.path(),
+        vec![tool_turn("c1", "list_dir", r#"{"path":"."}"#)],
+    );
+    let mut app = app(workspace.path());
+    {
+        let store = niki_session::SessionStore::open(workspace.path().join("sessions.db"))
+            .expect("session store");
+        app.attach_sessions_for(store, Some(&session));
+    }
+
+    send(&mut app, &mut worker, "keep going");
+    loop {
+        match worker.recv_timeout(Duration::from_secs(10)) {
+            Some(WorkerEvent::Agent(event)) => app.apply(event),
+            Some(WorkerEvent::Finished(result)) => {
+                let outcome = result.expect("a limited turn is not a failure").clone();
+                let _ = app.finish(Ok(outcome));
+                match worker.recv_timeout(Duration::from_secs(10)) {
+                    Some(WorkerEvent::History(messages)) => app.keep_history(&messages),
+                    other => panic!("expected the turn's history, got {other:?}"),
+                }
+                break;
+            }
+            Some(WorkerEvent::Context {
+                report,
+                usage,
+                announce,
+            }) => {
+                if announce {
+                    app.show_context(report, usage);
+                } else {
+                    app.set_context(report, usage);
+                }
+            }
+            Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
+            Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::History(_)) => {}
+            Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
+            Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
+            Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
+            Some(WorkerEvent::Screenshot(result)) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
+            Some(WorkerEvent::Approval { .. }) => panic!("this worker installs no approver"),
+            Some(WorkerEvent::Question { .. }) => panic!("this worker installs no asker"),
+            None => panic!("the worker went quiet before the turn finished"),
+        }
+    }
+
+    let store = niki_session::SessionStore::open(workspace.path().join("sessions.db"))
+        .expect("session store");
+    let events = store
+        .events(&niki_session::SessionId::from_text(&session))
+        .expect("journal events");
+    let end = events
+        .iter()
+        .find(|event| event.kind == "turn_end")
+        .expect("a turn_end row");
+    let payload: serde_json::Value = serde_json::from_str(&end.payload).expect("journal payload");
+    assert_eq!(
+        payload["reason"], "step_limit",
+        "the journal records the limit, not end_turn: {payload}"
+    );
+}

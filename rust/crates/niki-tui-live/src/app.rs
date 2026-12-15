@@ -1827,6 +1827,7 @@ impl App {
                 let lit = !self.motion.allows_spinner() || (self.spinner / 5).is_multiple_of(2);
                 ("needs you", Some(if lit { on } else { off }))
             }
+            TurnState::Incomplete => ("incomplete", None),
             TurnState::Cancelled => ("cancelled", None),
             TurnState::Failed => ("failed", None),
         };
@@ -3217,6 +3218,10 @@ impl App {
                 self.status.turn = TurnState::Cancelled;
                 self.closing_line(TurnResult::Stopped, elapsed, Some(outcome), None)
             }
+            Ok(outcome) if outcome.stop.kind().is_incomplete() => {
+                self.status.turn = TurnState::Incomplete;
+                self.closing_line(TurnResult::Incomplete, elapsed, Some(outcome), None)
+            }
             Ok(outcome) => {
                 self.status.turn = TurnState::Idle;
                 self.closing_line(TurnResult::Done, elapsed, Some(outcome), None)
@@ -3237,6 +3242,9 @@ impl App {
             self.finish_journal(&result);
         }
         self.persist_turn();
+        // A queued prompt starts itself only after a turn that finished on its
+        // own terms; a limited, stopped or failed turn leaves it for the
+        // person to send.
         if self.status.turn == TurnState::Idle
             && let Some(prompt) = self.queued.pop_front()
         {
@@ -3669,7 +3677,7 @@ impl App {
         self.journal_cancelled_calls();
         let reason = match result {
             Ok(outcome) if is_cancelled(&outcome.stop) => "cancelled",
-            Ok(_) => "end_turn",
+            Ok(outcome) => outcome.stop.kind().label(),
             Err(_) => "error",
         };
         let steps = result.as_ref().ok().map_or(0, |outcome| outcome.steps);

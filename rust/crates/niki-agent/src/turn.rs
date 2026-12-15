@@ -1598,14 +1598,7 @@ struct NotifyTarget {
 
 /// Why a turn ended, in the vocabulary the JSON output uses.
 fn reason_label(stop: &StopReason) -> &'static str {
-    match stop {
-        StopReason::EndTurn => "end_turn",
-        StopReason::ToolUse => "tool_use",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::Other(reason) if reason == "cancelled" => "cancelled",
-        StopReason::Other(reason) if reason.starts_with("step limit") => "step_limit",
-        StopReason::Other(_) => "other",
-    }
+    stop.kind().label()
 }
 
 /// Emit a hook outcome's user-visible messages. A warning is prefixed so it

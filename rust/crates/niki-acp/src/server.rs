@@ -16,7 +16,7 @@ use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, Approval, ApprovalRequest, Approver, CancelHandle, Mode, RunOutcome, StopReason,
 };
-use niki_provider::{Image, Message};
+use niki_provider::{Image, Message, StopKind};
 use niki_session::{Message as StoredMessage, SessionStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -590,12 +590,12 @@ fn fresh_session_id() -> String {
 }
 
 fn stop_reason(outcome: &RunOutcome) -> &'static str {
-    match &outcome.stop {
-        StopReason::EndTurn | StopReason::ToolUse => "end_turn",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::Other(reason) if reason == "cancelled" => "cancelled",
-        StopReason::Other(reason) if reason.starts_with("step limit") => "max_turn_requests",
-        StopReason::Other(_) => "end_turn",
+    match outcome.stop.kind() {
+        StopKind::Normal | StopKind::ToolContinuation => "end_turn",
+        StopKind::OutputLimit => "max_tokens",
+        StopKind::Cancelled => "cancelled",
+        StopKind::StepLimit => "max_turn_requests",
+        StopKind::Unknown => "end_turn",
     }
 }
 

@@ -27,7 +27,7 @@ use niki_config::{Config, McpTransport, Protocol, config_home};
 use niki_hooks::{Event, HookRunner, Hooks, Loaded, Notify};
 use niki_mcp::ToolBridge;
 use niki_provider::{
-    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy,
+    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy, StopKind,
     StopReason,
 };
 use niki_render::DiffTheme;
@@ -1333,21 +1333,14 @@ fn record(
 
 /// Why the turn ended, in the JSON output's vocabulary.
 fn stop_label(stop: &StopReason) -> &'static str {
-    match stop {
-        StopReason::EndTurn => "end_turn",
-        StopReason::ToolUse => "tool_use",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::Other(reason) if reason == "cancelled" => "cancelled",
-        StopReason::Other(reason) if reason.starts_with("step limit") => "step_limit",
-        StopReason::Other(_) => "other",
-    }
+    stop.kind().label()
 }
 
 /// The process exit code for a finished turn.
 fn exit_code(outcome: &RunOutcome) -> i32 {
-    match &outcome.stop {
-        StopReason::Other(reason) if reason == "cancelled" => 130,
-        StopReason::Other(reason) if reason.starts_with("step limit") => 124,
+    match outcome.stop.kind() {
+        StopKind::Cancelled => 130,
+        StopKind::StepLimit => 124,
         _ => 0,
     }
 }
