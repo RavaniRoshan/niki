@@ -161,6 +161,8 @@ impl App {
         self.next_check_id = 0;
         self.edit_serial = 0;
         self.pending_check = None;
+        self.tree_now = None;
+        self.tree_verdict = TreeVerdict::Nothing;
         self.workspace.check_selected = 0;
         self.workspace.checks_scroll = 0;
         self.workspace.process_selected = 0;
@@ -423,6 +425,8 @@ impl App {
         self.next_check_id = 0;
         self.edit_serial = 0;
         self.pending_check = None;
+        self.tree_now = None;
+        self.tree_verdict = TreeVerdict::Nothing;
         self.workspace.check_selected = 0;
         self.workspace.checks_scroll = 0;
         self.workspace.process_selected = 0;

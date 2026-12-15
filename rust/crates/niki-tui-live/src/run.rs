@@ -906,6 +906,7 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
                 || slot.app.poll_takes()
                 || slot.app.poll_file()
                 || slot.app.poll_active_file_stale()
+                || slot.app.poll_checks_tree()
             {
                 changed = true;
             }

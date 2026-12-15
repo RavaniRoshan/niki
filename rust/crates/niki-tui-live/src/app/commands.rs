@@ -256,6 +256,7 @@ impl App {
                     anchor_state,
                     checks: &self.checks,
                     edit_serial: self.edit_serial,
+                    tree_digest: self.tree_digest_cached(),
                     decision: self
                         .pending
                         .as_ref()
@@ -670,6 +671,7 @@ impl App {
             anchor_state,
             checks: &self.checks,
             edit_serial: self.edit_serial,
+            tree_digest: self.tree_digest_cached(),
             decision: self
                 .pending
                 .as_ref()

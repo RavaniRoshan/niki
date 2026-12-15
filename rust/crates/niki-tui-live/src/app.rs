@@ -378,7 +378,7 @@ impl SavedView {
 /// The value is compared across restarts to say whether the tree moved while
 /// Niki was closed. A non-repository, or a host without `git`, yields `None`
 /// and the resume line stays silent rather than guessing.
-fn tree_stamp(root: &str) -> Option<String> {
+pub(crate) fn tree_stamp(root: &str) -> Option<String> {
     let head = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
@@ -411,6 +411,30 @@ pub struct McpServerInfo {
     pub tools: usize,
     /// Why the server is not usable, when it is not.
     pub error: Option<String>,
+}
+
+/// One probe of the tree, as the checks and review panes read it.
+#[derive(Debug, Clone)]
+pub(crate) struct TreeProbe {
+    /// The digest, or `None` when there is nothing to digest: the working
+    /// directory is not inside a repository, or the host has no `git`.
+    pub(crate) digest: Option<String>,
+    /// When the probe ran, so the refresh stays throttled.
+    pub(crate) taken: Instant,
+}
+
+/// The verdict the checks and review panes show against the tree as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TreeVerdict {
+    /// No check has been recorded, so there is nothing to invalidate.
+    #[default]
+    Nothing,
+    /// At least one check is unverifiable against the tree as it stands.
+    Unverifiable,
+    /// Every check is unverifiable or moved: the pane shows the stale note.
+    Stale,
+    /// Every recorded check's digest matches the tree as it stands.
+    Current,
 }
 
 /// What a session starts with.
@@ -704,6 +728,15 @@ pub struct App {
     /// How many file mutations this session has applied. A check that finished
     /// before the current value is stale.
     edit_serial: u64,
+    /// The tree digest as the last throttled poll saw it, with the time it
+    /// was taken. `None` is a real probe answer: outside a repository, or a
+    /// host without `git`. The checks and review panes read this instead of
+    /// running `git` per frame; the run loop refreshes it at most once a
+    /// second.
+    tree_now: Option<TreeProbe>,
+    /// The last computed tree verdict per check set, so a pane redraw costs
+    /// no recomputation and no `git` run.
+    tree_verdict: TreeVerdict,
     /// The command a shell call in flight named, so a dispatch failure can be
     /// recorded with the command it never ran.
     pending_check: Option<(String, PathBuf)>,
@@ -886,6 +919,8 @@ impl App {
             checks: Vec::new(),
             next_check_id: 0,
             edit_serial: 0,
+            tree_now: None,
+            tree_verdict: TreeVerdict::Nothing,
             pending_check: None,
             changes: None,
             diff_job: None,
@@ -3163,6 +3198,16 @@ impl App {
         let id = self.next_check_id;
         self.next_check_id = self.next_check_id.saturating_add(1);
         let call = call_id.unwrap_or_default().to_owned();
+        // A check's proof binds to the tree it ran against: record the digest
+        // now, and every later read compares against it. Outside a repository
+        // the digest is `None` and the check reads unverified. The probe is
+        // also the cache seed, so the pane's first draw costs no new `git` run.
+        let digest = tree_stamp(&self.status.cwd);
+        self.tree_now = Some(TreeProbe {
+            digest: digest.clone(),
+            taken: Instant::now(),
+        });
+        let digest = digest.as_deref();
         if let Some(outcome) = execution {
             self.checks.push(CheckRecord::from_outcome(
                 id,
@@ -3170,8 +3215,10 @@ impl App {
                 outcome,
                 output,
                 self.edit_serial,
+                digest.map(str::to_owned),
             ));
             self.pending_check = None;
+            self.tree_verdict = self.tree_verdict_now();
             return;
         }
         let pending = self.pending_check.take();
@@ -3185,7 +3232,9 @@ impl App {
                 cwd,
                 output,
                 self.edit_serial,
+                digest.map(str::to_owned),
             ));
+            self.tree_verdict = self.tree_verdict_now();
         }
     }
 

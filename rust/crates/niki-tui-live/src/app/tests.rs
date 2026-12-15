@@ -110,6 +110,7 @@ fn a_recipe_saves_the_draft_and_the_last_check() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     let draft = "shorten this failure\nfor a first-time contributor";
     type_text(&mut app, draft);
@@ -223,6 +224,7 @@ fn recalling_a_recipe_fills_an_empty_composer_and_refuses_to_replace_a_draft() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     type_text(&mut app, "shorten this failure");
     app.slash("/recipe save shorter error");
@@ -3019,6 +3021,7 @@ fn a_restart_reopens_the_saved_selection_and_last_check() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     earlier.remember_workspace();
 
@@ -4715,12 +4718,16 @@ fn a_shell_result_becomes_a_check_whose_badge_reads_the_exit() {
     shell_check(&mut app, 0, "test result: ok. 10 passed");
     assert_eq!(app.checks().len(), 1);
     assert_eq!(app.checks()[0].badge(app.edit_serial()), "exited 0");
-    let detail = app.checks()[0].detail_lines(app.edit_serial()).join("\n");
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), None)
+        .join("\n");
     assert!(detail.contains("not counted"), "{detail}");
 
     shell_check(&mut app, 1, "FAILED");
     assert_eq!(app.checks()[1].badge(app.edit_serial()), "failed 1");
-    let detail = app.checks()[1].detail_lines(app.edit_serial()).join("\n");
+    let detail = app.checks()[1]
+        .detail_lines(app.edit_serial(), None)
+        .join("\n");
     assert!(!detail.contains("exited 0"), "{detail}");
 }
 
@@ -4948,7 +4955,7 @@ fn a_later_edit_marks_the_check_stale_without_deleting_it() {
     assert_eq!(app.checks()[0].badge(1), "exited 0 stale");
     assert!(
         app.checks()[0]
-            .detail_lines(1)
+            .detail_lines(1, None)
             .join("\n")
             .contains("stale: a file changed")
     );
@@ -4970,7 +4977,7 @@ fn a_shell_error_keeps_the_command_it_never_ran() {
     assert_eq!(app.checks().len(), 1);
     let check = &app.checks()[0];
     assert_eq!(check.badge(0), "error");
-    let detail = check.detail_lines(0).join("\n");
+    let detail = check.detail_lines(0, None).join("\n");
     assert!(detail.contains("make test"), "{detail}");
     assert!(detail.contains("no process exit was reported"), "{detail}");
 }
@@ -5013,6 +5020,108 @@ fn a_new_session_drops_the_checks_and_their_serial() {
     assert!(app.checks().is_empty());
     assert_eq!(app.edit_serial(), 0);
     assert_eq!(app.next_check_id, 0);
+}
+
+fn git_repo() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let run = |arguments: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(temp.path())
+            .args(["-c", "user.email=test@example.com"])
+            .args(["-c", "user.name=Test"])
+            .args(arguments)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {arguments:?} failed");
+    };
+    run(&["init", "-q"]);
+    // `tree_stamp` digests `git rev-parse HEAD`, so the fixture needs a
+    // commit before a digest exists.
+    std::fs::write(temp.path().join("seed.txt"), "seed").expect("seed");
+    run(&["add", "seed.txt"]);
+    run(&["commit", "-qm", "seed"]);
+    temp
+}
+
+#[test]
+fn an_external_tree_change_invalidates_a_check_even_when_no_edit_was_applied() {
+    let temp = git_repo();
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+
+    // The check records the digest of the tree it ran against; nothing has
+    // moved since, so the pane reads it as current.
+    shell_check(&mut app, 0, "ok");
+    assert!(!app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(
+        detail.contains("the tree matches the one this run saw"),
+        "{detail}"
+    );
+
+    // An edit outside Niki moves the tree while the edit serial stays. The
+    // throttled poll is aged by hand so the test stays instant; a real run
+    // refreshes within a second.
+    std::fs::write(root.join("external.txt"), "changed outside").expect("write");
+    assert_eq!(app.edit_serial(), 0, "no Niki edit was applied");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    assert!(app.poll_checks_tree(), "the verdict changed");
+    assert!(app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(
+        detail.contains("the tree changed after this run"),
+        "{detail}"
+    );
+
+    // Undoing the external edit restores the digest and clears the note.
+    std::fs::remove_file(root.join("external.txt")).expect("remove");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    assert!(app.poll_checks_tree(), "the verdict changed back");
+    assert!(!app.checks_stale_against_tree());
+}
+
+#[test]
+fn a_check_outside_a_repository_never_reads_as_current() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+    shell_check(&mut app, 0, "ok");
+    // Nothing can compare the inputs, so the pane asks for a rerun rather
+    // than letting a bare exit read as proof.
+    assert!(app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(detail.contains("unverified"), "{detail}");
+    assert!(detail.contains("rerun to confirm"), "{detail}");
+}
+
+#[test]
+fn a_new_session_drops_the_tree_verdict_with_the_checks() {
+    let temp = git_repo();
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+    shell_check(&mut app, 0, "ok");
+    assert!(!app.checks_stale_against_tree());
+    std::fs::write(root.join("external.txt"), "moved").expect("write");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    app.poll_checks_tree();
+    assert!(app.checks_stale_against_tree());
+
+    // A new session clears the checks and the verdict together.
+    app.new_session();
+    assert!(app.checks().is_empty());
+    assert_eq!(app.next_check_id, 0);
+    assert_eq!(app.edit_serial(), 0);
+    assert!(
+        !app.checks_stale_against_tree(),
+        "no check is left to invalidate"
+    );
 }
 
 #[test]

@@ -39,7 +39,7 @@ mod workspace;
 
 pub use app::{App, Command, McpServerInfo, SessionInfo, WHEEL_LINES};
 pub use change::{Anchor, ChangeEntry, ChangeHunk, ChangeSet, EditRecord, Owner, Scope};
-pub use checks::{CheckExit, CheckRecord};
+pub use checks::{CheckExit, CheckRecord, TreeState};
 pub use completion::{Completion, MAX_COMPLETIONS};
 pub use composer::Composer;
 pub use history::History;

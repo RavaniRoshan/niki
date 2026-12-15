@@ -1929,6 +1929,94 @@ impl App {
         self.edit_serial
     }
 
+    /// Refresh the tree-digest cache the checks and review panes read.
+    ///
+    /// The run loop calls this each pass; at most one `git` pair a second,
+    /// and only a changed verdict asks for a redraw. `None` is a real answer
+    /// — the working directory left the repository — so it replaces the cache
+    /// rather than keeping a digest that no longer exists.
+    pub(crate) fn poll_checks_tree(&mut self) -> bool {
+        if self.checks.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        if self
+            .tree_now
+            .as_ref()
+            .is_some_and(|probe| now.duration_since(probe.taken) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.tree_now = Some(TreeProbe {
+            digest: tree_stamp(&self.status.cwd),
+            taken: now,
+        });
+        let next = self.tree_verdict_now();
+        if next != self.tree_verdict {
+            self.tree_verdict = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The verdict the recorded checks take against the cached tree digest.
+    ///
+    /// With no check recorded there is nothing to invalidate. A digest side
+    /// that is missing cannot be compared, so it reads unverifiable rather
+    /// than claiming the tree moved.
+    pub(crate) fn tree_verdict_now(&self) -> TreeVerdict {
+        let current = self
+            .tree_now
+            .as_ref()
+            .and_then(|probe| probe.digest.as_deref());
+        if self
+            .checks
+            .iter()
+            .any(|check| check.tree_state(current) == checks::TreeState::Unverifiable)
+        {
+            return TreeVerdict::Unverifiable;
+        }
+        if self
+            .checks
+            .iter()
+            .all(|check| check.tree_state(current) == checks::TreeState::Same)
+        {
+            if self.checks.is_empty() {
+                TreeVerdict::Nothing
+            } else {
+                TreeVerdict::Current
+            }
+        } else {
+            TreeVerdict::Stale
+        }
+    }
+
+    /// Whether any recorded check is invalidated by the tree as it stands
+    /// now: an external edit or a branch switch between a check and now
+    /// moves the digest while no edit serial moves, and a check whose inputs
+    /// cannot be compared reads unverified. Reads the cached verdict; the
+    /// cache is seeded by [`App::record_check`] and refreshed by
+    /// [`App::poll_checks_tree`], so a draw never runs `git`.
+    #[must_use]
+    pub fn checks_stale_against_tree(&self) -> bool {
+        matches!(
+            self.tree_verdict,
+            TreeVerdict::Stale | TreeVerdict::Unverifiable
+        )
+    }
+
+    /// The tree digest the checks and review panes show against, as the last
+    /// probe saw it. `None` reads as unverifiable: outside a repository, or a
+    /// host without `git`. The probe is refreshed by the run loop at most
+    /// once a second, so a draw never runs `git`.
+    #[must_use]
+    pub(crate) fn tree_digest_cached(&self) -> Option<&str> {
+        self.tree_now
+            .as_ref()
+            .and_then(|probe| probe.digest.as_deref())
+    }
+
     /// The background processes the host shared, refreshed from the registry.
     #[must_use]
     pub fn process_list(&self) -> Vec<ProcessInfo> {
@@ -1988,7 +2076,9 @@ impl App {
         let total = self
             .checks
             .get(self.workspace.check_selected)
-            .map_or(0, checks::detail_height);
+            .map_or(0, |record| {
+                checks::detail_height(record, self.tree_digest_cached())
+            });
         self.workspace.scroll_check(delta, total);
     }
 

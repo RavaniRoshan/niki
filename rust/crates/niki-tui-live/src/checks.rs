@@ -47,6 +47,18 @@ impl CheckExit {
     }
 }
 
+/// How a recorded check's inputs compare to the tree as it stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeState {
+    /// The tree digest matches the one the check ran against.
+    Same,
+    /// Both sides have a digest and they differ: the tree moved after the run
+    /// (an external edit or a branch switch).
+    Moved,
+    /// At least one side has no digest, so nothing can compare the inputs.
+    Unverifiable,
+}
+
 /// One shell call, as the checks pane shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRecord {
@@ -75,6 +87,14 @@ pub struct CheckRecord {
     pub assertions: Option<usize>,
     /// The app's edit serial when the check completed.
     pub edit_serial: u64,
+    /// A digest of `git HEAD` and `git status` when the check completed.
+    ///
+    /// An edit this process saw bumps the edit serial; an external edit or a
+    /// branch switch moves this digest instead. Either makes the check stale:
+    /// an old passing result must never read as proof of a newer build. A
+    /// check outside a repository records `None` and reads `unverified`
+    /// against the digest set, since nothing can tell its inputs apart.
+    pub tree_digest: Option<String>,
 }
 
 impl CheckRecord {
@@ -86,6 +106,7 @@ impl CheckRecord {
         outcome: &CommandOutcome,
         output: &str,
         edit_serial: u64,
+        tree_digest: Option<String>,
     ) -> Self {
         let exit = match outcome.exit_code {
             Some(code) => CheckExit::Exited(code),
@@ -104,6 +125,7 @@ impl CheckRecord {
             tail: bounded_tail(output),
             assertions: None,
             edit_serial,
+            tree_digest,
         }
     }
 
@@ -116,6 +138,7 @@ impl CheckRecord {
         cwd: PathBuf,
         output: &str,
         edit_serial: u64,
+        tree_digest: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -130,6 +153,7 @@ impl CheckRecord {
             tail: bounded_tail(output),
             assertions: None,
             edit_serial,
+            tree_digest,
         }
     }
 
@@ -137,6 +161,30 @@ impl CheckRecord {
     #[must_use]
     pub fn stale_at(&self, current_serial: u64) -> bool {
         current_serial > self.edit_serial
+    }
+
+    /// How the tree this check ran against compares to the tree on disk now.
+    ///
+    /// An unknown digest never matches: without a record of the inputs, a
+    /// passing result cannot be claimed as proof of the current build, so it
+    /// reads unverifiable and asks to be rerun.
+    #[must_use]
+    pub fn tree_state(&self, current_digest: Option<&str>) -> TreeState {
+        match (&self.tree_digest, current_digest) {
+            (Some(then), Some(now)) if then == now => TreeState::Same,
+            (Some(_), Some(_)) => TreeState::Moved,
+            _ => TreeState::Unverifiable,
+        }
+    }
+
+    /// Whether the tree this check ran against is not the tree on disk now.
+    ///
+    /// An unknown digest never matches: without a record of the inputs, a
+    /// passing result cannot be claimed as proof of the current build, so it
+    /// reads unverified and asks to be rerun.
+    #[must_use]
+    pub fn stale_against(&self, current_digest: Option<&str>) -> bool {
+        self.tree_state(current_digest) != TreeState::Same
     }
 
     /// The badge word, with `stale` appended when the evidence is older than a
@@ -152,7 +200,7 @@ impl CheckRecord {
 
     /// The lines the detail half of the pane shows.
     #[must_use]
-    pub fn detail_lines(&self, current_serial: u64) -> Vec<String> {
+    pub fn detail_lines(&self, current_serial: u64, current_digest: Option<&str>) -> Vec<String> {
         let mut lines = vec![format!("{}: {}", self.exit.word(), self.command)];
         lines.push(format!("cwd: {}", self.cwd.display()));
         if matches!(self.exit, CheckExit::Error) {
@@ -183,6 +231,20 @@ impl CheckRecord {
         } else {
             "fresh: no file changed after this run".to_owned()
         });
+        let (state_line, state_note) = match self.tree_state(current_digest) {
+            TreeState::Same => ("the tree matches the one this run saw", ""),
+            TreeState::Moved => (
+                "stale: the tree changed after this run",
+                " (external edit or branch switch); rerun before trusting it",
+            ),
+            // One side has no digest: the inputs cannot be compared, so the
+            // claim stays unverified rather than stale-or-fresh.
+            TreeState::Unverifiable => (
+                "unverified: the inputs cannot be compared against a tree",
+                "; rerun to confirm",
+            ),
+        };
+        lines.push(format!("{state_line}{state_note}"));
         lines.push(String::new());
         lines.extend(self.tail.lines().map(str::to_owned));
         lines
@@ -283,8 +345,10 @@ pub fn shell_command(arguments: &str, cwd: &Path) -> (String, PathBuf) {
 /// The number of lines [`CheckRecord::detail_lines`] will produce, for the
 /// scroll bound. It runs over the bounded tail, so it stays cheap.
 #[must_use]
-pub fn detail_height(record: &CheckRecord) -> usize {
-    record.detail_lines(record.edit_serial).len()
+pub fn detail_height(record: &CheckRecord, current_digest: Option<&str>) -> usize {
+    record
+        .detail_lines(record.edit_serial, current_digest)
+        .len()
 }
 
 #[cfg(test)]
@@ -305,7 +369,7 @@ mod tests {
     }
 
     fn record(code: Option<i32>, serial: u64) -> CheckRecord {
-        CheckRecord::from_outcome(1, "1.1".to_owned(), &outcome(code), "ok\n", serial)
+        CheckRecord::from_outcome(1, "1.1".to_owned(), &outcome(code), "ok\n", serial, None)
     }
 
     #[test]
@@ -313,7 +377,7 @@ mod tests {
         let record = record(Some(0), 4);
         assert_eq!(record.exit.word(), "exited 0");
         assert_eq!(record.badge(4), "exited 0");
-        let detail = record.detail_lines(4).join("\n");
+        let detail = record.detail_lines(4, None).join("\n");
         assert!(detail.contains("not counted"));
         assert!(!detail.contains("passed"));
     }
@@ -322,7 +386,7 @@ mod tests {
     fn a_nonzero_exit_never_reads_as_passing() {
         let record = record(Some(1), 4);
         assert_eq!(record.badge(4), "failed 1");
-        let detail = record.detail_lines(4).join("\n");
+        let detail = record.detail_lines(4, None).join("\n");
         assert!(!detail.contains("exited 0"));
         assert!(!detail.contains(" passed"));
     }
@@ -342,11 +406,61 @@ mod tests {
             PathBuf::from("/work"),
             "refused: manual approval",
             4,
+            None,
         );
         assert_eq!(record.exit.word(), "error");
-        let detail = record.detail_lines(4).join("\n");
+        let detail = record.detail_lines(4, None).join("\n");
         assert!(detail.contains("no process exit was reported"));
         assert!(detail.contains("refused: manual approval"));
+    }
+
+    #[test]
+    fn a_tree_digest_change_invalidates_even_a_serial_fresh_check() {
+        let mut outcome = outcome(Some(0));
+        outcome.command = "cargo test".to_owned();
+        let record = CheckRecord::from_outcome(
+            1,
+            "1.1".to_owned(),
+            &outcome,
+            "ok\n",
+            4,
+            Some("tree-a".to_owned()),
+        );
+        // Same serial, same digest: current evidence.
+        assert!(!record.stale_at(4));
+        assert!(!record.stale_against(Some("tree-a")));
+        // An external edit or a branch switch moved the tree while the serial
+        // stayed: the passing result must not read as proof of this build.
+        assert!(record.stale_against(Some("tree-b")));
+        let detail = record.detail_lines(4, Some("tree-b")).join("\n");
+        assert!(
+            detail.contains("the tree changed after this run"),
+            "{detail}"
+        );
+        assert!(detail.contains("rerun before trusting it"));
+        // The unchanged tree still reads fresh.
+        let unchanged = record.detail_lines(4, Some("tree-a")).join("\n");
+        assert!(unchanged.contains("the tree matches the one this run saw"));
+        // And the verdict is named, not just boolean.
+        assert_eq!(record.tree_state(Some("tree-a")), TreeState::Same);
+        assert_eq!(record.tree_state(Some("tree-b")), TreeState::Moved);
+        assert_eq!(record.tree_state(None), TreeState::Unverifiable);
+    }
+
+    #[test]
+    fn a_check_without_a_comparable_digest_reads_unverified() {
+        let record = record(Some(0), 4);
+        // The check ran inside a repository but the reader has no digest:
+        // nothing can compare, so the claim stays unverified.
+        assert!(record.stale_against(Some("tree-b")));
+        let detail = record.detail_lines(4, Some("tree-b")).join("\n");
+        assert!(detail.contains("unverified"));
+        assert!(detail.contains("rerun to confirm"));
+        // And when neither side has a digest, the same holds.
+        assert!(record.stale_against(None));
+        let outside = record.detail_lines(4, None).join("\n");
+        assert!(outside.contains("unverified"));
+        assert_eq!(record.tree_state(None), TreeState::Unverifiable);
     }
 
     #[test]
@@ -357,7 +471,7 @@ mod tests {
         assert_eq!(record.badge(5), "exited 0 stale");
         assert!(
             record
-                .detail_lines(5)
+                .detail_lines(5, None)
                 .join("\n")
                 .contains("stale: a file changed")
         );

@@ -348,9 +348,14 @@ journal call id, and the edit serial it finished at. The newest 120 lines or
 16 KiB of output are kept, with `[... earlier output omitted]` when more was
 produced. A file mutation after the check makes the badge read `stale` and the
 detail says which edit serial it belongs to; the record stays visible instead
-of being deleted or presented as current evidence. Only edits this process
-observed can mark a check stale; an external edit is not watched in this
-release, and the pane never claims otherwise.
+of being deleted or presented as current evidence. The check also records a
+digest of `git HEAD` and `git status` for its working directory. Edits this
+process observed move the edit serial; an external edit or a branch switch
+moves the digest instead, and a pane header then says the tree changed since a
+check ran and asks for a rerun before the result is trusted. A check whose
+working directory is outside a repository records no digest and reads
+`unverified` — nothing can compare its inputs, so a bare exit is never claimed
+as proof.
 
 `F9` writes the selected check into the draft as
 `[check exited 0: cargo test in /work]` followed by the bounded output, so a
