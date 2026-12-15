@@ -22,7 +22,7 @@ use niki_provider::{Image, Message};
 use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SavedImage, SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
-use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, Processes, StopOutcome};
+use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, ProcessState, Processes, StopOutcome};
 use niki_tui::{Action, Keymap, chord_label};
 use niki_tui_modals::{
     ApprovalModal, ConnectModal, ConnectRequest, DraftEntry, DraftPicker, HelpOverlay, Modal,
@@ -994,6 +994,20 @@ impl App {
     /// screen thread, so they work while a turn is waiting on the model.
     pub fn set_processes(&mut self, processes: Arc<Processes>) {
         self.processes = Some(processes);
+    }
+
+    /// Whether any background process this session started is still running.
+    ///
+    /// Such a process owns the workspace for its lifetime, so another
+    /// same-root writer waits for it as it would for a running turn.
+    #[must_use]
+    pub fn has_running_processes(&self) -> bool {
+        self.processes.as_ref().is_some_and(|processes| {
+            processes
+                .list()
+                .iter()
+                .any(|info| info.state == ProcessState::Running)
+        })
     }
 
     /// Record that this session refuses every file-tool write.

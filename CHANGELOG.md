@@ -93,6 +93,17 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Queued same-root writers no longer stall each other. A submission made
+  while another session in the same workspace was writing was marked busy
+  before it was held, so two waiting sessions each saw the other as the
+  running writer and neither ever started. Queued work now waits in a FIFO
+  queue without holding the writer permit, the permit moves to the next
+  submission when the running turn ends, and a session with a running
+  background process holds the workspace for the process's lifetime.
+- Cancelling a session retracts its queued submissions. A held prompt used to
+  dispatch anyway once the writer it waited for finished, running work the
+  person had already given up on.
+
 - A turn stopped by its step or output limit now closes as `incomplete`
   everywhere: the terminal's closing line and title, the session journal
   (`step_limit`/`max_tokens` instead of `end_turn`), the rail, and the

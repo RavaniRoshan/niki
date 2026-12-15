@@ -4,6 +4,7 @@
 //! [`App`] and [`WorkerHandle`], so the interesting behaviour is tested without
 //! one.
 
+use std::collections::VecDeque;
 use std::io::{self, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -232,8 +233,9 @@ struct Supervised {
     reply: Option<oneshot::Sender<Approval>>,
     question_reply: Option<std::sync::mpsc::Sender<Result<AskAnswer, AskError>>>,
     batch: TextBatcher,
-    /// A write-capable submit held until no other same-root session writes.
-    held: Option<Command>,
+    /// Write-capable work waiting for the root's writer permit, in the order it
+    /// was submitted. The first entry holds the permit.
+    held: VecDeque<Command>,
     /// Whether this slot's worker is running a submitted turn. Tracked here
     /// as well as in the view, so the write gate holds even when a submit
     /// reaches the supervisor without the composer's usual bookkeeping.
@@ -282,7 +284,7 @@ impl SessionSupervisor {
                 reply: None,
                 question_reply: None,
                 batch: TextBatcher::new(),
-                held: None,
+                held: VecDeque::new(),
                 busy: false,
             }],
             active: 0,
@@ -403,7 +405,7 @@ impl SessionSupervisor {
             reply: None,
             question_reply: None,
             batch: TextBatcher::new(),
-            held: None,
+            held: VecDeque::new(),
             busy: false,
         });
         self.active = self.sessions.len() - 1;
@@ -467,7 +469,7 @@ impl SessionSupervisor {
                         reply: None,
                         question_reply: None,
                         batch: TextBatcher::new(),
-                        held: None,
+                        held: VecDeque::new(),
                         busy: false,
                     });
                     self.active = self.sessions.len() - 1;
@@ -487,6 +489,11 @@ impl SessionSupervisor {
 
     /// Whether a write-capable turn in `index` must wait for another
     /// same-root session's running turn.
+    ///
+    /// Only a writer that actually holds the permit blocks others: a busy
+    /// session (its turn is running), or one with a running background
+    /// process, which owns the workspace for its lifetime. Queued work waits
+    /// without holding anything, so waiters never block each other.
     fn write_conflict(&self, index: usize) -> bool {
         let me = &self.sessions[index];
         if me.app.status.writes == niki_policy::WriteAccess::Deny {
@@ -494,35 +501,37 @@ impl SessionSupervisor {
         }
         self.sessions.iter().enumerate().any(|(other, slot)| {
             other != index
-                && (slot.busy || slot.app.status.turn.is_busy())
                 && slot.app.status.writes != niki_policy::WriteAccess::Deny
                 && same_root(&slot.app.status.cwd, me.app.status.cwd.as_str())
+                && (slot.busy || slot.app.status.turn.is_busy() || slot.app.has_running_processes())
         })
     }
 
-    /// Send a submit/shell command to one session's worker, holding it
-    /// while a same-root writer runs.
+    /// Send a submit/shell command to one session's worker, queueing it
+    /// while another same-root writer holds the permit.
     fn dispatch_to(&mut self, index: usize, command: Command) {
         match command {
             Command::Submit(prompt) => {
-                self.sessions[index].busy = true;
                 if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::Submit(prompt));
+                    self.sessions[index].held.push_back(Command::Submit(prompt));
                 } else {
+                    self.sessions[index].busy = true;
                     self.sessions[index].worker.submit(prompt);
                 }
             }
             Command::SubmitImages { text, images } => {
-                self.sessions[index].busy = true;
                 if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::SubmitImages { text, images });
+                    self.sessions[index]
+                        .held
+                        .push_back(Command::SubmitImages { text, images });
                 } else {
+                    self.sessions[index].busy = true;
                     self.sessions[index].worker.submit_with_images(text, images);
                 }
             }
             Command::Shell(command) => {
                 if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::Shell(command));
+                    self.sessions[index].held.push_back(Command::Shell(command));
                 } else {
                     let cwd = PathBuf::from(self.sessions[index].app.status.cwd.clone());
                     self.sessions[index].worker.shell(command, cwd);
@@ -532,12 +541,19 @@ impl SessionSupervisor {
         }
     }
 
-    /// Release held submits whose same-root writer finished.
+    /// Release queued work whose same-root writer finished.
+    ///
+    /// Queue order is submission order: the head of each root's queue runs
+    /// before anything behind it. A released submit takes the permit before
+    /// its worker is asked, so a later waiter still sees a running writer.
     fn release_held(&mut self) -> bool {
         let mut released = false;
         for index in 0..self.sessions.len() {
-            if self.sessions[index].held.is_some() && !self.write_conflict(index) {
-                let command = self.sessions[index].held.take().expect("checked");
+            while let Some(command) = self.sessions[index].held.front().cloned() {
+                if self.write_conflict(index) {
+                    break;
+                }
+                self.sessions[index].held.pop_front();
                 self.dispatch_to(index, command);
                 released = true;
             }
@@ -658,6 +674,10 @@ impl SessionSupervisor {
             Command::Cancel => {
                 self.sessions[index].reply = None;
                 self.sessions[index].question_reply = None;
+                // A cancel stops the running turn and retracts anything still
+                // queued: a held submission must never start because the
+                // writer it waited for finished after the person gave up.
+                self.sessions[index].held.clear();
                 self.sessions[index].worker.cancel();
                 Routed::None
             }

@@ -2064,6 +2064,211 @@ fn a_write_cap_turn_waits_for_the_other_same_root_writer() {
     assert!(rows_text(supervisor.app_at(0).expect("main")).contains("half an answer"));
 }
 
+/// A provider that records every request and replays `turns`; a test counts
+/// `seen` to prove exactly which submissions reached a model.
+struct CountingScript {
+    turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl Provider for CountingScript {
+    fn name(&self) -> &str {
+        "counting"
+    }
+
+    fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        self.seen.lock().expect("lock").push(request);
+        let events = self
+            .turns
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .unwrap_or_default();
+        futures_util::stream::iter(events.into_iter().map(Ok)).boxed()
+    }
+}
+
+/// A factory whose workers replay `turns` and record every request in `seen`.
+fn counting_factory(
+    ctx: ToolContext,
+    turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+) -> Arc<dyn SessionFactory> {
+    Arc::new(ScriptedCountingFactory { ctx, turns, seen })
+}
+
+struct ScriptedCountingFactory {
+    ctx: ToolContext,
+    turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl SessionFactory for ScriptedCountingFactory {
+    fn create(&self, seed: SessionSeed) -> (App, WorkerHandle) {
+        let turns = Arc::clone(&self.turns);
+        let seen = Arc::clone(&self.seen);
+        let ctx = self.ctx.clone();
+        let worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+            Ok(Agent::new(
+                Box::new(CountingScript {
+                    turns: Arc::clone(&turns),
+                    seen: Arc::clone(&seen),
+                }),
+                ctx.clone(),
+                AgentConfig {
+                    model: "mock-model".to_owned(),
+                    ..AgentConfig::default()
+                },
+            )
+            .with_policy(parts.mode, AllowList::parse(""))
+            .with_cancel(parts.cancel)
+            .with_approver(parts.approver))
+        });
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: seed.mode,
+            cwd: seed.cwd.clone(),
+        });
+        app.set_processes(worker.processes());
+        (app, worker)
+    }
+}
+
+#[test]
+fn two_waiting_sessions_do_not_stall_each_other_after_the_writer_finishes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    // Main's first turn gates; B and C's turns answer at once.
+    let others = Arc::new(Mutex::new(VecDeque::from(vec![
+        text_turn("b answer"),
+        text_turn("c answer"),
+    ])));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate_rx));
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(GatedProvider {
+                gate: Arc::clone(&gate),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(counting_factory(
+            ctx,
+            Arc::clone(&others),
+            Arc::clone(&seen),
+        )),
+        4,
+    );
+
+    // A runs (gated); B and C are submitted while it runs: both must be held.
+    assert!(supervisor.submit_active("a prompt".to_owned()));
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "b"));
+    assert!(supervisor.submit_active("b prompt".to_owned()));
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "c"));
+    assert!(supervisor.submit_active("c prompt".to_owned()));
+    std::thread::sleep(Duration::from_millis(150));
+    supervisor.drain();
+    assert_eq!(
+        seen.lock().expect("lock").len(),
+        0,
+        "no waiting turn reached the model while the writer runs"
+    );
+
+    // A finishes: B and C must both run, in order, with no stall.
+    let _ = gate_tx.send(());
+    drain_until(&mut supervisor, "both waiting turns answered", |sup| {
+        (0..sup.session_count())
+            .filter_map(|index| sup.app_at(index))
+            .filter(|app| rows_text(app).contains("b answer"))
+            .count()
+            + (0..sup.session_count())
+                .filter_map(|index| sup.app_at(index))
+                .filter(|app| rows_text(app).contains("c answer"))
+                .count()
+            == 2
+    });
+}
+
+#[test]
+fn cancelling_a_waiting_submission_never_dispatches_it() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let side_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("side answer")])));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate_rx));
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(GatedProvider {
+                gate: Arc::clone(&gate),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(counting_factory(
+            ctx,
+            Arc::clone(&side_turns),
+            Arc::clone(&seen),
+        )),
+        4,
+    );
+
+    // A runs; the side submission waits behind it.
+    assert!(supervisor.submit_active("a prompt".to_owned()));
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "side"));
+    assert!(supervisor.submit_active("side prompt".to_owned()));
+    std::thread::sleep(Duration::from_millis(150));
+    supervisor.drain();
+    assert_eq!(seen.lock().expect("lock").len(), 0, "held, not started");
+
+    // Cancel the waiting submission while it is held. It must never dispatch.
+    supervisor.route_active(Command::Cancel);
+    std::thread::sleep(Duration::from_millis(150));
+    supervisor.drain();
+    assert_eq!(
+        seen.lock().expect("lock").len(),
+        0,
+        "a canceled hold must not reach the model"
+    );
+
+    // A finishes; the canceled work stays canceled and nothing else runs.
+    let _ = gate_tx.send(());
+    for _ in 0..20 {
+        supervisor.drain();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        seen.lock().expect("lock").len(),
+        0,
+        "the canceled submission must not dispatch after the writer ends"
+    );
+}
+
 /// Build a worker whose provider plays `turns` and then nothing, and an app
 /// with a store, so the closing journal is written where a test can read it.
 fn step_limit_worker(
