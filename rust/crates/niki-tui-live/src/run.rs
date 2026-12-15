@@ -299,6 +299,23 @@ impl SessionSupervisor {
         self.sessions.len()
     }
 
+    /// The active session's worker handle, for hosts and tests that must stop
+    /// or inspect a worker directly.
+    #[must_use]
+    pub fn active_worker(&self) -> &WorkerHandle {
+        &self.sessions[self.active].worker
+    }
+
+    /// Replace one session's worker, the way a recovery restarts it. The old
+    /// handle is dropped, which asks its thread to stop.
+    pub fn replace_worker(&mut self, index: usize, worker: WorkerHandle) {
+        let slot = &mut self.sessions[index];
+        slot.worker = worker;
+        slot.busy = false;
+        slot.reply = None;
+        slot.question_reply = None;
+    }
+
     /// The drawn session's index.
     #[must_use]
     pub fn active_index(&self) -> usize {
@@ -508,36 +525,44 @@ impl SessionSupervisor {
     }
 
     /// Send a submit/shell command to one session's worker, queueing it
-    /// while another same-root writer holds the permit.
-    fn dispatch_to(&mut self, index: usize, command: Command) {
+    /// while another same-root writer holds the permit. Returns whether the
+    /// command reached a live worker.
+    fn dispatch_to(&mut self, index: usize, command: Command) -> bool {
+        let held = self.write_conflict(index);
+        let dead = match &command {
+            Command::Submit(_) | Command::SubmitImages { .. } => {
+                !self.sessions[index].worker.alive()
+            }
+            _ => false,
+        };
+        if dead {
+            // The worker thread is gone; report the lost prompt instead of
+            // queueing it for a worker that will never drain the queue.
+            if let Command::Submit(text) | Command::SubmitImages { text, .. } = &command {
+                self.sessions[index].app.transcript.push_error(format!(
+                    "the worker stopped; this prompt was not sent: {text}"
+                ));
+            }
+            return false;
+        }
+        if held {
+            self.sessions[index].held.push_back(command);
+            return true;
+        }
         match command {
             Command::Submit(prompt) => {
-                if self.write_conflict(index) {
-                    self.sessions[index].held.push_back(Command::Submit(prompt));
-                } else {
-                    self.sessions[index].busy = true;
-                    self.sessions[index].worker.submit(prompt);
-                }
+                self.sessions[index].busy = true;
+                self.sessions[index].worker.submit(prompt)
             }
             Command::SubmitImages { text, images } => {
-                if self.write_conflict(index) {
-                    self.sessions[index]
-                        .held
-                        .push_back(Command::SubmitImages { text, images });
-                } else {
-                    self.sessions[index].busy = true;
-                    self.sessions[index].worker.submit_with_images(text, images);
-                }
+                self.sessions[index].busy = true;
+                self.sessions[index].worker.submit_with_images(text, images)
             }
             Command::Shell(command) => {
-                if self.write_conflict(index) {
-                    self.sessions[index].held.push_back(Command::Shell(command));
-                } else {
-                    let cwd = PathBuf::from(self.sessions[index].app.status.cwd.clone());
-                    self.sessions[index].worker.shell(command, cwd);
-                }
+                let cwd = PathBuf::from(self.sessions[index].app.status.cwd.clone());
+                self.sessions[index].worker.shell(command, cwd)
             }
-            _ => {}
+            _ => true,
         }
     }
 
@@ -554,7 +579,11 @@ impl SessionSupervisor {
                     break;
                 }
                 self.sessions[index].held.pop_front();
-                self.dispatch_to(index, command);
+                if !self.dispatch_to(index, command) {
+                    // The worker died while its work was queued; the rest of
+                    // this queue would land the same way.
+                    break;
+                }
                 released = true;
             }
         }
@@ -646,6 +675,17 @@ impl SessionSupervisor {
             }
             if let Some(event) = self.sessions[index].batch.flush() {
                 self.sessions[index].app.apply(event);
+                changed = true;
+            }
+            if self.sessions[index].busy && !self.sessions[index].worker.alive() {
+                // The worker thread is gone; no Finished event can arrive, so
+                // free the session here instead of leaving it busy forever.
+                self.sessions[index].busy = false;
+                self.sessions[index].reply = None;
+                self.sessions[index].question_reply = None;
+                let _ = self.sessions[index]
+                    .app
+                    .finish(Err("the worker stopped; its turn is unfinished".to_owned()));
                 changed = true;
             }
         }
@@ -776,8 +816,7 @@ impl SessionSupervisor {
     /// directly.
     pub fn submit_active(&mut self, prompt: String) -> bool {
         let index = self.active;
-        self.dispatch_to(index, Command::Submit(prompt));
-        true
+        self.dispatch_to(index, Command::Submit(prompt))
     }
 
     /// Save every live view and stop every worker, for a quit.

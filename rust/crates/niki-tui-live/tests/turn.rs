@@ -2455,3 +2455,104 @@ fn a_step_limited_turn_journals_its_limit_not_end_turn() {
         "the journal records the limit, not end_turn: {payload}"
     );
 }
+
+#[test]
+fn a_submit_to_a_stopped_worker_is_reported_not_silently_dropped() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::new(Mutex::new(VecDeque::from(vec![text_turn("never seen")]))),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut supervisor = SessionSupervisor::new(app(workspace.path()), worker, None, 4);
+
+    // Stop the worker thread the way a crash would; the supervisor has not
+    // been told through any event.
+    supervisor.active_worker().shutdown();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while supervisor.active_worker().alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker must report itself stopped"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // A prompt sent to the dead worker must be refused, and the refusal must
+    // reach the transcript, not vanish into a queue nobody drains.
+    assert!(
+        !supervisor.submit_active("hello after death".to_owned()),
+        "a submit to a stopped worker must not claim success"
+    );
+    supervisor.drain();
+    let rows = rows_text(supervisor.app_at(0).expect("main"));
+    assert!(
+        rows.contains("the worker stopped; this prompt was not sent: hello after death"),
+        "the lost prompt must be reported, saw: {rows}"
+    );
+}
+
+#[test]
+fn a_worker_that_dies_mid_turn_frees_the_session() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let worker = WorkerHandle::spawn("mock:dead", move |_parts| {
+        panic!("the worker dies");
+    });
+    let mut supervisor = SessionSupervisor::new(app(workspace.path()), worker, None, 4);
+
+    assert!(
+        supervisor.submit_active("start a turn".to_owned()),
+        "the worker is alive until the build panics"
+    );
+
+    // Give the worker thread time to die inside its build, then let one drain
+    // notice the death: it must free the session and close the turn as
+    // failed, so the session can accept work again.
+    std::thread::sleep(Duration::from_millis(150));
+    supervisor.drain();
+    let rows = rows_text(supervisor.app_at(0).expect("main"));
+    assert!(
+        rows.contains("the worker stopped; its turn is unfinished"),
+        "the mid-turn death must reach the transcript, saw: {rows}"
+    );
+    assert_eq!(
+        supervisor.app_at(0).expect("main").status.turn,
+        TurnState::Failed,
+        "an interrupted turn is a failure, not an idle end"
+    );
+
+    // The freed session admits a new turn from a live worker.
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("recovered")])));
+    let revive_ctx = ctx.clone();
+    let revived = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&turns),
+            }),
+            revive_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    supervisor.replace_worker(0, revived);
+    assert!(supervisor.submit_active("try again".to_owned()));
+    drain_until(&mut supervisor, "the revived worker's answer", |sup| {
+        sup.app_at(0)
+            .is_some_and(|app| rows_text(app).contains("recovered"))
+    });
+}
