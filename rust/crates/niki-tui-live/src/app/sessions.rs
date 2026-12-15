@@ -503,7 +503,10 @@ impl App {
                 images: row_images,
             });
         }
+        let saved = Instant::now();
         let outcome = store.append_turn(session, &rows, None);
+        // The screen's own timing, for `/debug`: what committing the turn cost.
+        self.timing.finish(saved.elapsed());
         match outcome {
             niki_session::SaveOutcome::Saved => {
                 self.saved_turn = true;

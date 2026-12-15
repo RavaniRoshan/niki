@@ -834,7 +834,8 @@ impl App {
 
     /// `/debug`: the screen's own counters, as the loop measured them.
     ///
-    /// Every line is a number the loop produced; nothing is estimated.
+    /// Every line is a number the loop produced; nothing is estimated and no
+    /// conversation content is recorded.
     pub(super) fn show_diagnostics(&mut self) {
         let average = self.frames.average().as_secs_f64() * 1_000.0;
         let p95 = self.frames.percentile(0.95).as_secs_f64() * 1_000.0;
@@ -849,6 +850,32 @@ impl App {
             self.transcript.rows().len()
         ));
         lines.push_str(&format!("\n  turn: {}", self.status.turn.label()));
+        // Where the newest turn's wall time went, from clocks the loop and the
+        // worker already kept. The state of each leg is named, never guessed.
+        let timing = &self.timing;
+        let said = |what: Option<Duration>| {
+            what.map_or_else(
+                || "no reading".to_owned(),
+                |value| format!("{:.1} ms", value.as_secs_f64() * 1_000.0),
+            )
+        };
+        let tools_ms = format!("{:.1} ms", timing.tools.as_secs_f64() * 1_000.0);
+        lines.push_str(&format!(
+            "\n  turn timings: total {} · provider first output {} · shell processes {tools_ms} over {} call(s) · storage commit {}",
+            said(timing.total),
+            said(timing.provider),
+            timing.tool_calls,
+            said(timing.storage),
+        ));
+        lines.push_str(&format!(
+            "\n  queue depth: {} · file loads in flight: {} · peak resident memory: {}",
+            self.queued.len(),
+            self.file_jobs.len(),
+            peak_rss_kib().map_or_else(
+                || "unknown on this platform".to_owned(),
+                |kib| format!("{kib} KiB")
+            ),
+        ));
         if let Some(report) = self.status.context {
             lines.push_str(&format!(
                 "\n  context: {} messages, about {} tokens",

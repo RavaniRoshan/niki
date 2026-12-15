@@ -5125,6 +5125,65 @@ fn a_new_session_drops_the_tree_verdict_with_the_checks() {
 }
 
 #[test]
+fn debug_reports_where_the_turns_wall_time_went() {
+    let mut app = app();
+    type_text(&mut app, "run the tests");
+    let _ = press(&mut app, KeyCode::Enter);
+    app.apply(AgentEvent::Text("starting".to_owned()));
+    let shell_outcome = CommandOutcome {
+        command: "cargo test".to_owned(),
+        cwd: PathBuf::from("/work"),
+        exit_code: Some(0),
+        duration_ms: 250,
+        stdout_bytes: 12,
+        stderr_bytes: 0,
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    app.apply(AgentEvent::ToolEnd {
+        name: "shell".to_owned(),
+        output: "ok".to_owned(),
+        is_error: false,
+        execution: Some(shell_outcome.clone()),
+    });
+    let mut finished = outcome();
+    finished.tool_calls = 1;
+    let _ = app.finish(Ok(finished));
+
+    app.slash("/debug");
+    let notice = last_notice(&app);
+    assert!(notice.contains("turn timings"), "{notice}");
+    assert!(
+        notice.contains("provider first output"),
+        "the provider leg is named: {notice}"
+    );
+    assert!(notice.contains("250"), "the shell process total: {notice}");
+    assert!(
+        notice.contains("storage commit"),
+        "the storage leg is named: {notice}"
+    );
+    assert!(
+        notice.contains("queue depth: 0"),
+        "the queue depth is counted: {notice}"
+    );
+    assert!(
+        notice.contains("file loads in flight: 0"),
+        "the file jobs are counted: {notice}"
+    );
+    // No conversation content leaks into the diagnostics.
+    assert!(!notice.contains("run the tests"), "{notice}");
+    assert!(!notice.contains("starting"), "{notice}");
+}
+
+#[test]
+fn debug_says_no_reading_before_any_turn() {
+    let mut app = app();
+    app.slash("/debug");
+    let notice = last_notice(&app);
+    assert!(notice.contains("no reading"), "{notice}");
+}
+
+#[test]
 fn resuming_a_turn_that_stopped_mid_call_says_the_outcome_is_unknown() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut app = app();

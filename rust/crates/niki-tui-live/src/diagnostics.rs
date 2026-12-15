@@ -5,7 +5,7 @@
 //! actually produces — draw time per frame and the events one drain folded —
 //! kept in a rolling window so a single stall does not dominate the average.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Frames the rolling average covers.
 ///
@@ -82,6 +82,70 @@ impl FrameStats {
     }
 }
 
+/// Where one turn's wall time went, from events the screen already folds.
+///
+/// Every field is a duration the loop or the worker measured; nothing is
+/// estimated and no content is recorded. The names match the five places a
+/// person can feel a wait: the prompt sitting in the queue, the provider
+/// before its first token, the tools between model turns, the session store
+/// committing the turn, and the paint that showed the result.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TurnTiming {
+    /// When the turn started being timed; `None` between turns.
+    started: Option<Instant>,
+    /// From the submit to the worker until the turn ended.
+    pub(crate) total: Option<Duration>,
+    /// From the worker received the prompt until the first model output.
+    pub(crate) provider: Option<Duration>,
+    /// Sum of the process outcomes the turn's shell calls reported.
+    pub(crate) tools: Duration,
+    /// From the turn ended until the session store committed its rows.
+    pub(crate) storage: Option<Duration>,
+    /// How many tool calls the timing covers.
+    pub(crate) tool_calls: usize,
+}
+
+impl TurnTiming {
+    /// Start collecting for a turn the worker just took.
+    pub(crate) fn start() -> Self {
+        Self {
+            started: Some(Instant::now()),
+            ..Self::default()
+        }
+    }
+
+    /// Record the first model output of the turn, whenever it arrives.
+    pub(crate) fn provider_first(&mut self) {
+        if self.provider.is_none() {
+            self.provider = self.started.map(|started| started.elapsed());
+        }
+    }
+
+    /// Add one shell call's measured process duration.
+    pub(crate) fn tool(&mut self, duration: Duration) {
+        self.tools += duration;
+        self.tool_calls += 1;
+    }
+
+    /// Record the storage commit and close the turn.
+    pub(crate) fn finish(&mut self, storage: Duration) {
+        self.storage = Some(storage);
+        self.total = self.started.map(|started| started.elapsed());
+        self.started = None;
+    }
+}
+
+/// The process's peak resident memory, read from the kernel once.
+///
+/// Linux reports it in `VmHWM`; elsewhere there is no portable answer, so the
+/// diagnostic says so rather than inventing a number.
+pub(crate) fn peak_rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let field = line.split_whitespace().nth(1)?;
+    field.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +192,42 @@ mod tests {
         assert_eq!(stats.percentile(0.95), ms(95));
         assert_eq!(stats.percentile(1.0), ms(100));
         assert_eq!(FrameStats::new().percentile(0.95), ms(0));
+    }
+
+    #[test]
+    fn the_turn_timing_splits_submit_provider_tools_and_storage() {
+        let mut timing = TurnTiming::start();
+        assert!(timing.provider.is_none(), "nothing has answered yet");
+        timing.provider_first();
+        let provider = timing.provider.expect("first output recorded");
+        assert!(provider.as_nanos() > 0, "measured, not estimated");
+        // The first answer wins; a later one must not overwrite it.
+        let first = timing.provider;
+        std::thread::sleep(Duration::from_millis(2));
+        timing.provider_first();
+        assert_eq!(timing.provider, first);
+        timing.tool(ms(120));
+        timing.tool(ms(80));
+        assert_eq!(timing.tools, ms(200));
+        assert_eq!(timing.tool_calls, 2);
+        timing.finish(ms(3));
+        assert!(timing.started.is_none(), "the turn is closed");
+        let total = timing.total.expect("closed");
+        let storage = timing.storage.expect("closed");
+        // Each clock is an independent real measurement: storage is handed in
+        // from the caller and tool durations can overlap in a batch, so only
+        // positivity is asserted, not an ordering between them.
+        assert!(total.as_nanos() > 0);
+        assert!(storage.as_nanos() > 0);
+    }
+
+    #[test]
+    fn peak_rss_reads_the_kernel_or_admits_it_cannot() {
+        // Either answer is honest; a fabricated number is not.
+        if std::path::Path::new("/proc/self/status").exists() {
+            assert!(peak_rss_kib().is_some_and(|value| value > 0));
+        } else {
+            assert_eq!(peak_rss_kib(), None);
+        }
     }
 }

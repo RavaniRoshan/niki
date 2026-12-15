@@ -38,7 +38,7 @@ use crate::change::{self, Anchor, ChangeSet, EditRecord, Scope};
 use crate::checks::{self, CheckRecord};
 use crate::completion::Completion;
 use crate::composer::Composer;
-use crate::diagnostics::FrameStats;
+use crate::diagnostics::{FrameStats, TurnTiming, peak_rss_kib};
 use crate::diff_source::{self, DiffSection};
 use crate::history::History;
 use crate::motion;
@@ -791,6 +791,8 @@ pub struct App {
     preview_screenshot: Option<niki_preview::Screenshot>,
     previous_screenshot: Option<niki_preview::Screenshot>,
     shot_serial: u64,
+    /// Where the running or newest turn's wall time went, for `/debug`.
+    timing: TurnTiming,
 }
 
 /// One reference attached to the draft, as the receipt lists it.
@@ -948,6 +950,7 @@ impl App {
             preview_screenshot: None,
             previous_screenshot: None,
             shot_serial: 0,
+            timing: TurnTiming::default(),
             transcript_cache: crate::ui::TranscriptCache::default(),
             hit: HitAreas::default(),
         }
@@ -3058,6 +3061,18 @@ impl App {
 
     /// Fold one event from the running turn into the screen.
     pub fn apply(&mut self, event: AgentEvent) {
+        // Coarse turn timings only: which class of thing happened first and
+        // how long the shell processes said they took. No content is kept.
+        match &event {
+            AgentEvent::Text(_) => self.timing.provider_first(),
+            AgentEvent::ToolStart { .. } => self.timing.provider_first(),
+            AgentEvent::Usage(_) => self.timing.provider_first(),
+            AgentEvent::ToolEnd {
+                execution: Some(outcome),
+                ..
+            } => self.timing.tool(Duration::from_millis(outcome.duration_ms)),
+            _ => {}
+        }
         match event {
             AgentEvent::Text(delta) => {
                 self.transcript.push_assistant(&delta);
@@ -3677,6 +3692,7 @@ impl App {
         self.images.clear();
         self.last_escape = None;
         self.turn_start = Some(self.transcript.rows().len());
+        self.timing = TurnTiming::start();
         self.turn_files.clear();
         self.pending_file = None;
         self.turn_edits.clear();
