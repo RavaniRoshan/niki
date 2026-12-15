@@ -135,6 +135,44 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// One transcript row of a turn being saved as a whole.
+#[derive(Debug, Clone)]
+pub struct TurnRow<'a> {
+    /// Who said it: `user`, `assistant`, `tool_call`, `tool_result`,
+    /// `tool_error` or `error`.
+    pub role: &'a str,
+    /// What the row says.
+    pub content: &'a str,
+    /// Images the row carries; only a prompt row carries any.
+    pub images: &'a [Image],
+}
+
+/// How one saved turn ended up on disk.
+#[derive(Debug)]
+pub enum SaveOutcome {
+    /// Every row and the snapshot were committed together.
+    Saved,
+    /// Nothing was committed; the caller must keep the turn marked unsaved.
+    Failed(SessionError),
+}
+
+impl SaveOutcome {
+    /// Whether the turn is on disk.
+    #[must_use]
+    pub fn saved(&self) -> bool {
+        matches!(self, Self::Saved)
+    }
+
+    /// The error a failed save stopped on.
+    #[must_use]
+    pub fn error(&self) -> Option<&SessionError> {
+        match self {
+            Self::Saved => None,
+            Self::Failed(error) => Some(error),
+        }
+    }
+}
+
 /// One canonical journal event, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRecord {
@@ -709,12 +747,81 @@ impl SessionStore {
         Ok(self.connection.last_insert_rowid())
     }
 
-    /// Append one canonical journal event and return its sequence number.
+    /// Save one finished turn and its history snapshot, or nothing.
     ///
-    /// Journal rows are the durable record of what a turn did, independent of
-    /// the displayed (and possibly clipped) transcript rows. `kind` is one of
-    /// `turn_start`, `tool_start`, `tool_end` or `turn_end`; `call_id` pairs a
-    /// start with its end, and `payload` is a bounded JSON object.
+    /// The rows are the turn's transcript messages in order; the snapshot, when
+    /// given, records the conversation payload the resume path rebuilds from,
+    /// with its watermark naming the turn's last row. Everything commits in one
+    /// transaction: a failure anywhere leaves the store exactly as it was, so a
+    /// partial transcript can never read as a complete turn and a retry after
+    /// the fault is cleared writes the record once.
+    ///
+    /// Media bytes are written to the media directory before the transaction
+    /// opens; a media failure leaves no rows behind and nothing to undo.
+    pub fn append_turn(
+        &self,
+        session: &SessionId,
+        rows: &[TurnRow<'_>],
+        snapshot: Option<&str>,
+    ) -> SaveOutcome {
+        if let Err(error) = self.ensure_session(session) {
+            return SaveOutcome::Failed(error);
+        }
+        let mut saved_images = Vec::new();
+        for row in rows {
+            for image in row.images {
+                match self.put_media(image) {
+                    Ok(saved) => saved_images.push(saved),
+                    Err(error) => return SaveOutcome::Failed(error),
+                }
+            }
+        }
+        let transaction = match self.connection.unchecked_transaction() {
+            Ok(transaction) => transaction,
+            Err(error) => return SaveOutcome::Failed(error.into()),
+        };
+        let mut images = saved_images.into_iter().peekable();
+        let mut last_id = 0i64;
+        for row in rows {
+            let attached: Vec<SavedImage> = (&mut images).take(row.images.len()).collect();
+            let record = images_json(&attached);
+            let stamp = match now() {
+                Ok(stamp) => stamp,
+                Err(error) => return SaveOutcome::Failed(error),
+            };
+            if let Err(error) = transaction.execute(
+                "INSERT INTO messages (session_id, role, content, images, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![session.as_str(), row.role, row.content, record, stamp],
+            ) {
+                return SaveOutcome::Failed(error.into());
+            }
+            last_id = transaction.last_insert_rowid();
+        }
+        if let Some(payload) = snapshot {
+            let stamp = match now() {
+                Ok(stamp) => stamp,
+                Err(error) => return SaveOutcome::Failed(error),
+            };
+            if let Err(error) = transaction.execute(
+                "INSERT INTO histories (session_id, payload, message_id, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                    payload = excluded.payload,
+                    message_id = excluded.message_id,
+                    updated_at = excluded.updated_at",
+                params![session.as_str(), payload, last_id, stamp],
+            ) {
+                return SaveOutcome::Failed(error.into());
+            }
+        }
+        match transaction.commit() {
+            Ok(()) => SaveOutcome::Saved,
+            Err(error) => SaveOutcome::Failed(error.into()),
+        }
+    }
+
+    /// Append one canonical journal event and return its sequence number.
     ///
     /// # Errors
     ///
@@ -1718,7 +1825,7 @@ mod tests {
     use rusqlite::Connection;
     use tempfile::TempDir;
 
-    use super::{SessionError, SessionStore};
+    use super::{SaveOutcome, SessionError, SessionStore, TurnRow};
 
     fn open(temp: &TempDir) -> SessionStore {
         SessionStore::open(temp.path().join("sessions.db")).expect("store")
@@ -1731,6 +1838,143 @@ mod tests {
             .into_iter()
             .map(|message| (message.role, message.content, message.created_at))
             .collect()
+    }
+
+    /// Abort one message insert through the shared schema, the way a full
+    /// disk or a schema fault stops a save midway.
+    fn arm_turn_fault(path: &std::path::Path) {
+        let raw = Connection::open(path).expect("raw connection");
+        raw.execute(
+            "CREATE TRIGGER turn_fault BEFORE INSERT ON messages
+             WHEN NEW.role = 'fault'
+             BEGIN SELECT RAISE(ABORT, 'synthetic turn fault'); END;",
+            [],
+        )
+        .expect("trigger");
+    }
+
+    fn disarm_turn_fault(path: &std::path::Path) {
+        let raw = Connection::open(path).expect("raw connection");
+        raw.execute("DROP TRIGGER turn_fault", []).expect("drop");
+    }
+
+    #[test]
+    fn a_turn_that_fails_halfway_saves_nothing_and_reports_itself_unsaved() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let cwd = temp.path().join("project");
+        let session = store.create(&cwd).expect("create");
+        arm_turn_fault(&temp.path().join("sessions.db"));
+        let rows = [
+            TurnRow {
+                role: "user",
+                content: "count the rows",
+                images: &[],
+            },
+            TurnRow {
+                role: "fault",
+                content: "reading",
+                images: &[],
+            },
+            TurnRow {
+                role: "assistant",
+                content: "still reading",
+                images: &[],
+            },
+        ];
+
+        let outcome = store.append_turn(&session, &rows, Some("the answer, with usage"));
+
+        assert!(matches!(outcome, SaveOutcome::Failed(_)), "{outcome:?}");
+        assert!(
+            contents(&store, &session).is_empty(),
+            "a failed turn save must not leave a partial transcript"
+        );
+        assert!(
+            store.history(&session).expect("history").is_none(),
+            "no snapshot may claim the failed turn"
+        );
+    }
+
+    #[test]
+    fn a_completed_turn_saves_every_row_and_the_snapshot_together() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let cwd = temp.path().join("project");
+        let session = store.create(&cwd).expect("create");
+        let rows = [
+            TurnRow {
+                role: "user",
+                content: "hello",
+                images: &[],
+            },
+            TurnRow {
+                role: "assistant",
+                content: "hi",
+                images: &[],
+            },
+        ];
+
+        let outcome = store.append_turn(&session, &rows, Some("conv payload"));
+
+        assert!(matches!(outcome, SaveOutcome::Saved), "{outcome:?}");
+        let saved = contents(&store, &session);
+        assert_eq!(saved.len(), 2, "both rows landed");
+        assert_eq!(saved[0].1, "hello");
+        assert_eq!(saved[1].1, "hi");
+        let (_payload, watermark) = store
+            .history(&session)
+            .expect("history")
+            .expect("a saved turn has a snapshot");
+        assert_eq!(
+            watermark, 2,
+            "the snapshot covers the turn's second message row"
+        );
+    }
+
+    #[test]
+    fn a_retry_after_a_failed_save_writes_exactly_one_record() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let cwd = temp.path().join("project");
+        let session = store.create(&cwd).expect("create");
+        let database = temp.path().join("sessions.db");
+        arm_turn_fault(&database);
+        let rows = [
+            TurnRow {
+                role: "user",
+                content: "first",
+                images: &[],
+            },
+            TurnRow {
+                role: "fault",
+                content: "answer",
+                images: &[],
+            },
+        ];
+
+        let broken = store.append_turn(&session, &rows, Some("payload"));
+        assert!(matches!(broken, SaveOutcome::Failed(_)));
+        disarm_turn_fault(&database);
+        let retry_rows = [
+            TurnRow {
+                role: "user",
+                content: "first",
+                images: &[],
+            },
+            TurnRow {
+                role: "assistant",
+                content: "answer",
+                images: &[],
+            },
+        ];
+        let outcome = store.append_turn(&session, &retry_rows, Some("payload"));
+        assert!(matches!(outcome, SaveOutcome::Saved));
+        assert_eq!(
+            contents(&store, &session).len(),
+            2,
+            "the retry writes one logical record, not two"
+        );
     }
 
     #[test]

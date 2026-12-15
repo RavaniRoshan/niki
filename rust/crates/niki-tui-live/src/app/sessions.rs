@@ -441,7 +441,10 @@ impl App {
     /// Append the rows of the turn that just finished to the session store.
     ///
     /// Only the rows of this turn are written, and a failed or cancelled turn
-    /// is kept as far as it got (RULES.md 6).
+    /// is kept as far as it got (RULES.md 6). The rows commit in one
+    /// transaction with the history snapshot, so a save that fails anywhere
+    /// leaves no partial transcript behind and the turn stays marked unsaved;
+    /// the draft and the transcript on screen are untouched either way.
     pub(super) fn persist_turn(&mut self) {
         let Some(start) = self.turn_start.take() else {
             return;
@@ -449,39 +452,42 @@ impl App {
         let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
             return;
         };
-        let mut failure = None;
-        let mut saved = false;
         let images = std::mem::take(&mut self.turn_images);
-        let mut attached = false;
-        {
-            let rows = self.transcript.rows();
-            for row in rows.iter().skip(start) {
-                let Some((role, content)) = persisted(row) else {
-                    continue;
-                };
-                // The prompt row carries the images; every other row of the
-                // turn is text.
-                let payload: &[Image] = if role == "user" && !attached {
-                    attached = true;
-                    &images
-                } else {
-                    &[]
-                };
-                match store.append_with_images(session, role, &content, payload) {
-                    Ok(_) => saved = true,
-                    Err(error) => {
-                        failure = Some(error.to_string());
-                        break;
-                    }
-                }
+        let rows_content: Vec<(&'static str, String)> = self
+            .transcript
+            .rows()
+            .iter()
+            .skip(start)
+            .filter_map(persisted)
+            .collect();
+        let refs: Vec<(&'static str, &str)> = rows_content
+            .iter()
+            .map(|(role, content)| (*role, content.as_str()))
+            .collect();
+        let mut rows: Vec<TurnRow> = Vec::with_capacity(refs.len());
+        for (role, content) in &refs {
+            // The prompt row carries the images; every other row of the turn
+            // is text.
+            let row_images: &[Image] = if *role == "user" && !images.is_empty() {
+                &images
+            } else {
+                &[]
+            };
+            rows.push(TurnRow {
+                role,
+                content,
+                images: row_images,
+            });
+        }
+        let outcome = store.append_turn(session, &rows, None);
+        match outcome {
+            niki_session::SaveOutcome::Saved => {
+                self.saved_turn = true;
             }
-        }
-        if saved {
-            self.saved_turn = true;
-        }
-        if let Some(error) = failure {
-            self.transcript
-                .push_notice(format!("warning: the session was not saved: {error}"));
+            niki_session::SaveOutcome::Failed(error) => {
+                self.transcript
+                    .push_notice(format!("warning: the session was not saved: {error}"));
+            }
         }
     }
 

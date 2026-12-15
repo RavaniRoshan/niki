@@ -20,7 +20,7 @@ use niki_config::{Config, Protocol};
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::{Image, Message};
 use niki_render::{DiffTheme, Glyphs};
-use niki_session::{SavedImage, SessionId, SessionStore, Summary};
+use niki_session::{SavedImage, SessionId, SessionStore, Summary, TurnRow};
 use niki_skills::SkillCatalog;
 use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, ProcessState, Processes, StopOutcome};
 use niki_tui::{Action, Keymap, chord_label};

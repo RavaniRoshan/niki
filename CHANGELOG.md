@@ -103,6 +103,13 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Cancelling a session retracts its queued submissions. A held prompt used to
   dispatch anyway once the writer it waited for finished, running work the
   person had already given up on.
+- A turn save is now all-or-nothing. The session store commits a turn's
+  transcript rows and the resume snapshot in one transaction
+  (`SessionStore::append_turn`): a save that fails midway leaves no rows, so a
+  partial transcript can no longer look like a complete turn on reopen, and a
+  retry after the fault is cleared writes the record once instead of
+  duplicating it. The turn stays marked unsaved on screen, with the draft and
+  transcript untouched.
 
 - A turn stopped by its step or output limit now closes as `incomplete`
   everywhere: the terminal's closing line and title, the session journal
