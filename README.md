@@ -25,9 +25,11 @@ One native binary, eleven providers, sessions on your disk.
 ## What it is
 
 Niki runs in your terminal. You describe a change; it reads the repository,
-proposes an edit or a command, and waits for your answer before anything touches
-your machine. Approve once, allow it for the session, or refuse — and the model
-is told what you decided, so the turn continues instead of dying.
+proposes an edit or a command, and asks before anything the active policy does
+not allow. Guarded Auto is the default: workspace edits, allow-listed commands
+and simple classified local `cargo` checks run without asking, and everything
+else waits for your answer. Approve once, allow it for the session, or refuse —
+and the model is told what you decided, so the turn continues instead of dying.
 
 Press `F4` and the change view opens beside the conversation: every file the
 turn touched, each hunk marked as the agent's, already there, or mixed, and every shell
@@ -73,7 +75,8 @@ niki --model ollama:qwen2.5-coder:7b
   lane after a visible token warning. The planner role is read-only by
   construction — evidence tools only — decisions are classified from routine to
   authority with authorized defaults, and `@planner` / `@coder` address either
-  lane with its own draft. This beta ships the control surface and planning
+  lane with its own draft; `Alt+X` and `/duo target coder|planner` switch the
+  active recipient without losing either draft. This beta ships the control surface and planning
   model; the live second worker that runs planner turns is the next step.
   `/duo` shows lane status, `/duo sleep` and `/duo wake` control the planner,
   and `/duo stop` / `/duo solo` close the pair. See
@@ -81,7 +84,9 @@ niki --model ollama:qwen2.5-coder:7b
 - **Goals that finish themselves.** `/goal <outcome>` accepts criteria lines
   shaped `C1: what must be true`, and the session keeps working through them
   until every criterion holds with evidence. A turn ends with an `unmet:` line;
-  two failed turns stop the loop; the goal survives a restart.
+  invalid or stale reports cannot close a goal, a failed or stale check
+  overrides a self-reported success, and finite brakes stop repeated failure,
+  incomplete turns and non-progress. The goal survives a restart.
 - **Guarded Auto is the default.** Workspace edits, allow-listed commands and
   simple classified local `cargo` checks run without asking; everything else
   asks. Configured and project policy layers can only narrow the mode.

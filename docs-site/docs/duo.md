@@ -20,7 +20,7 @@ loop as the coder, and sending to `@planner` prints a notice.
 | --- | --- |
 | `/goal <outcome>` | Runs in the app: parses criteria, reports `unmet:`, continues on its own, stops after two failed turns, persists in the session store |
 | `/duo <outcome>` | Control surface: shows the experimental warning with the token allowance, starts the goal with the planner lane enabled, reports status, and handles `sleep`, `wake`, `stop`, `solo` |
-| `@planner` / `@coder` | Composer prefix selects the target and keeps a separate draft per target; sending to `@planner` while the worker is not running answers with a notice instead of steering the coder |
+| `@planner` / `@coder` | Composer prefix selects the target and keeps a separate draft per target; `Alt+X` or `/duo target coder\|planner` switches the active recipient; sending to `@planner` while the worker is not running answers with a notice instead of steering the coder |
 | Planner worker | The role, read-only tool registry, decision policy and typed peer envelopes are implemented and unit-tested; the second worker that runs planner turns is not wired into the app yet |
 | `[duo]` bounds | Parsed and validated at startup; the `/duo` warning names `max_total_tokens` and `max_planner_tokens`; enforcement during turns arrives with the second worker |
 | `[duo.decision]` router | Policy, structured-output validation, cache, usage accounting and fallback are implemented and tested; the app validates the config block and does not yet call the router from the turn loop |
@@ -46,13 +46,27 @@ outcome. Starting a goal sends the first turn immediately.
   `unmet: C1, C2` for what is still missing, or `unmet: none` when every
   criterion holds with evidence. A missing or unparseable line counts as every
   criterion unmet.
+- Only one valid final `unmet:` marker for the current revision counts. A bare
+  marker, unknown or duplicate IDs, a quoted or fenced marker, and a stale
+  reply leave the open criteria open; when no valid marker is present, every
+  criterion stays open.
+- A failed shell check, or a passing check made stale by a later edit in the
+  same turn, overrides a self-reported `unmet: none` and keeps the goal open.
+  The recap says whether the turn was verified by a fresh check, failed or
+  stale, or only the model's report.
 - While criteria are unmet, the session starts the next turn itself from a
-  fresh continuation prompt. Two failed turns in a row stop the loop, and a
-  cancel stops the goal for good.
-- `/goal` alone lists the criteria and marks each `unmet` or `reported met`.
+  fresh continuation prompt. The finite brakes stop at two consecutive failed
+  turns, one retry after an incomplete turn, two consecutive turns with no
+  progress, or twelve turns overall. A cancel stops the goal for good.
+- `/goal` alone lists the criteria, marks each `unmet` or `reported met`, and
+  names the evidence state of the last turn.
 - `/goal stop` closes the active goal; its record stays on disk.
 - The goal and its event log are stored in the session SQLite database beside
-  the transcript, so a restart can read the active goal back.
+  the transcript, so a restart can read the active goal back. Each goal gets
+  its own id and revision history, and a running row recovered after a crash
+  waits for a person instead of restarting paid work.
+- A goal turn writes a token reservation before its request is dispatched; a
+  failed reservation write blocks dispatch and is shown as a notice.
 
 Without criteria the command explains the finish-line syntax and does not start
 a goal.
@@ -63,18 +77,20 @@ a goal.
 experimental warning first, then starts the goal with the planner lane enabled:
 
 ```text
-Duo is experimental. Two agents can use substantially more tokens: the planner
-reads project context and works ahead while the coder runs, under the same
-providers. This run has a 100000-token allowance, including up to 25000 for
-planning. Online research is off. Billing can differ from these estimates.
+Duo is experimental. Two lanes can use substantially more tokens: the planner
+is designed to read project context and work ahead while the coder runs, under
+the same providers. This run has a 100000-token allowance, including up to
+25000 for planning. Online research is off. Billing can differ from these
+estimates. The live planner worker is not running in this beta.
 ```
 
 The two numbers come from `[duo].max_total_tokens` and
-`[duo].max_planner_tokens`.
+`[duo].max_planner_tokens`. They are configured bounds shown in the warning;
+live second-worker enforcement is not wired in this beta.
 
 | Command | Effect |
 | --- | --- |
-| `/duo` | Shows the planner state (asleep with its reason, or awake) and the active goal with its unmet count |
+| `/duo` | Shows the planner lane state honestly (unavailable with no goal, asleep with its reason, or idle because the live worker is not running in this beta) and the active goal with its unmet count |
 | `/duo <outcome>` | Warns, then starts a goal with the planner lane enabled |
 | `/duo sleep` | Puts the planner to sleep until an explicit `/duo wake` |
 | `/duo wake` | Wakes the planner |
@@ -90,7 +106,10 @@ email address, stays ordinary text.
 - `@coder <text>` strips the token and sends the message to the coder lane.
 - `@planner <text>` strips the token and routes it to the planner. While the
   planner lane is not running, the composer answers with a notice and does not
-  send the text as a coder turn.
+  send the text as a coder turn; the unsent text stays in the composer.
+- `Alt+X` (the `target` action) or `/duo target coder|planner` switches the
+  active recipient without losing either draft. The composer rule ends with the
+  active `@coder` or `@planner` marker at every width.
 - Each target keeps its own draft and cursor across switches and resizes.
 
 ## Planner role and decisions

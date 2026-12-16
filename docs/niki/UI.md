@@ -38,8 +38,10 @@ only when they have something to say:
 - **Busy row.** One line, drawn only while a turn runs; see below.
 - **Attachment row.** One line, drawn only when the next prompt carries images;
   it names each one's size and type. See below.
-- **Composer.** One hairline rule, then the draft. The `›` marks where input
-  begins; the cursor sits after it. While the draft is the start of a prompt
+- **Composer.** One hairline rule, then the draft. The rule ends with the
+  active recipient marker (`@coder` or `@planner`) so a switched composer is
+  never mistaken for the other lane; switching keeps each lane's draft and
+  cursor. The `›` marks where input begins; the cursor sits after it. While the draft is the start of a prompt
   sent earlier, the rest of that prompt is drawn muted after the cursor and
   `Tab` inserts it. Nothing is inserted until then, so `Enter` sends exactly
   what was typed; a multi-line draft, a prompt recalled with `Up`, or a cursor

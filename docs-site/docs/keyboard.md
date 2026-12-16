@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 753ca685c700fec0912bf174cdb3006c64740f110ba1074322606c7d8c4d7bec
+  source-sha256: 289b756c0d53d75985c6845ba6e0ff0868468f98839f031a70363e08293a6e49
 -->
 # Niki Agent -- Keymap
 
@@ -47,6 +47,7 @@ These apply when no dialog is open.
 | `F11` / `Alt+T` | Show the checks pane: what each shell call did, its exit, bounded output and whether a later edit made it stale. |
 | `F12` / `Alt+J` | Show the processes pane: background shell work, its id, state and bounded stdout/stderr tails. |
 | `Ctrl+X` | Stop the process selected in the processes pane. No other process is touched. |
+| `Alt+X` | Switch the composer recipient between `@coder` and `@planner` (the `target` action). Each lane keeps its own draft and cursor; the composer rule names the active recipient. |
 | `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
 | `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
 | `Shift+Tab` | Cycle Manual, Auto and YOLO. |
@@ -87,7 +88,7 @@ The action names are `cancel`, `quit`, `new`, `sessions`, `transcript`,
 `tab-next`, `tab-previous`, `tab-close`, `tab-reopen`, `refresh-file`,
 `file-search`, `review`, `focus`,
 `changes`, `scope`, `inspect`, `pin`, `attach`, `maximize`, `checks`,
-`processes`, `stop-process` and `back`. A chord is written the way the
+`processes`, `stop-process`, `target` and `back`. A chord is written the way the
 help overlay spells it: `f1` to `f12`, a single character, or a combination of
 `ctrl`, `shift` and `alt` joined by `+`. Quote a chord that contains `+`: TOML
 reads an unquoted `ctrl+r` as a syntax error. The command palette has no action
@@ -353,11 +354,13 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/debug` | Show the screen's draw timings and event counts. |
 | `/diff` | Show the working tree's staged, unstaged and untracked changes; `/diff staged`, `/diff unstaged`, `/diff untracked` narrow it. |
 | `/docs` | Print where the documentation lives. |
+| `/duo` | Show both lanes' state and the active goal, or run `/duo <outcome>` with criteria to start a goal with the planner lane enabled after the experimental warning. `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the degraded beta lane; `/duo target coder\|planner` switches the composer recipient without losing either draft. The live planner worker is not running in this beta. |
 | `/editor` | Compose the prompt in `$VISUAL`, then `$EDITOR`. |
 | `/export` | Write the session to `niki-<id>.md` in the workspace, or to a path you give. |
 | `/review` | Preview a local review summary — selected change, each check's real outcome and freshness, and the approval still waiting — or write it with `/review review.md`. It carries no conversation text, redacts the home path and credential-looking values, stays inside the workspace and never replaces a file. |
 | `/feedback` | Print where to file an issue. |
 | `/fork` | Copy a saved session — this one by default — and open the copy, so an experiment does not write over the conversation it came from. |
+| `/goal` | Set the session's goal with `C<N>:` criteria lines; without an argument show each criterion and whether the last turn reported or freshly checked it. `/goal stop` closes the active goal. A valid final `unmet:` line advances the goal; failed or stale checks override a self-reported finish. |
 | `/help` | This list. `/keys` is an alias. |
 | `/init` | Write a starter `AGENTS.md` when the workspace has none. |
 | `/image` | Attach an image by path; with no argument, list the images already attached. `/img` is an alias. |
