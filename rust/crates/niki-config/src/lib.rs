@@ -276,6 +276,65 @@ pub struct Config {
     pub env_keep: Vec<String>,
     /// `[duo]`: the opt-in two-peer limits and optional decision model.
     pub duo: DuoConfig,
+    /// `[permissions]`: configured policy caps for new sessions.
+    pub permissions: PermissionsConfig,
+}
+
+/// The workspace-local permissions file a project may carry.
+///
+/// The file can only narrow the effective policy: the resolver treats its
+/// values as caps, so a project can ask for Manual or read-only but can never
+/// elevate permissions by itself.
+pub const PROJECT_PERMISSIONS_FILE: &str = ".niki/permissions.toml";
+
+/// A validated permission mode word shared by config and project files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionMode {
+    /// Ask before gated actions.
+    Manual,
+    /// Guarded Auto: allow safe reads, edits and local checks, ask for the rest.
+    Auto,
+    /// Run everything the policy does not deny.
+    Yolo,
+}
+
+impl PermissionMode {
+    /// Parse one mode word case-insensitively.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "manual" => Some(Self::Manual),
+            "auto" => Some(Self::Auto),
+            "yolo" => Some(Self::Yolo),
+            _ => None,
+        }
+    }
+
+    /// The lowercase word configuration and diagnostics use.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+            Self::Yolo => "yolo",
+        }
+    }
+}
+
+/// The `[permissions]` table: configured caps for new sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermissionsConfig {
+    /// Optional configured cap; it can only make the effective policy stricter.
+    pub mode: Option<PermissionMode>,
+}
+
+/// The parsed workspace permissions file, before it is applied as a cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectPermissions {
+    /// Mode the project asks for; the resolver accepts it only when stricter.
+    pub mode: Option<PermissionMode>,
+    /// Whether the project asks for a read-only session.
+    pub read_only: bool,
 }
 
 /// The decision tasks the optional router knows, in configuration order.
@@ -575,6 +634,20 @@ pub enum ConfigError {
         /// What is wrong and which values are accepted.
         message: String,
     },
+    /// One `[permissions]` value cannot be used.
+    #[error("config.toml: [permissions]: {message}")]
+    Permissions {
+        /// What is wrong and which values are accepted.
+        message: String,
+    },
+    /// The workspace permissions file cannot be used.
+    #[error("{path}: {message}")]
+    ProjectPermissions {
+        /// The file that failed to parse or validate.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -589,6 +662,22 @@ struct RawConfig {
     status_line: StatusLine,
     keys: BTreeMap<String, String>,
     duo: RawDuo,
+    permissions: RawPermissions,
+}
+
+/// The `[permissions]` block, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawPermissions {
+    mode: Option<String>,
+}
+
+/// The workspace permissions file, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawProjectPermissions {
+    mode: Option<String>,
+    read_only: Option<bool>,
 }
 
 /// The `[execution]` block, before validation.
@@ -1116,6 +1205,63 @@ fn model_reference(
     }
 }
 
+impl RawPermissions {
+    fn into_permissions(self) -> Result<PermissionsConfig, ConfigError> {
+        let mode = match self.mode {
+            None => None,
+            Some(value) => match PermissionMode::parse(&value) {
+                Some(mode) => Some(mode),
+                None => {
+                    return Err(ConfigError::Permissions {
+                        message: format!("mode = {value:?}; use \"manual\", \"auto\" or \"yolo\""),
+                    });
+                }
+            },
+        };
+        Ok(PermissionsConfig { mode })
+    }
+}
+
+/// Read the workspace-local `.niki/permissions.toml`, if present.
+///
+/// A missing file yields `None`. A malformed file or an unknown value is an
+/// error so the caller can report it visibly and stay on the safe side.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Read`] for a read failure other than absence,
+/// [`ConfigError::ParseFile`] for invalid TOML, and
+/// [`ConfigError::ProjectPermissions`] for an unknown mode word.
+pub fn load_project_permissions(root: &Path) -> Result<Option<ProjectPermissions>, ConfigError> {
+    let path = root.join(PROJECT_PERMISSIONS_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    let raw: RawProjectPermissions =
+        toml::from_str(&text).map_err(|source| ConfigError::ParseFile {
+            path: path.clone(),
+            source,
+        })?;
+    let mode = match raw.mode {
+        None => None,
+        Some(value) => match PermissionMode::parse(&value) {
+            Some(mode) => Some(mode),
+            None => {
+                return Err(ConfigError::ProjectPermissions {
+                    path,
+                    message: format!("mode = {value:?}; use \"manual\", \"auto\" or \"yolo\""),
+                });
+            }
+        },
+    };
+    Ok(Some(ProjectPermissions {
+        mode,
+        read_only: raw.read_only.unwrap_or(false),
+    }))
+}
+
 impl RawConfig {
     fn into_config(self) -> Result<Config, ConfigError> {
         let execution = execution_profile(self.execution.profile.as_deref())?;
@@ -1127,6 +1273,7 @@ impl RawConfig {
         // documented top-level block.
         providers.extend(self.providers);
         let duo = self.duo.into_duo(&providers)?;
+        let permissions = self.permissions.into_permissions()?;
 
         let mut mcp_servers = BTreeMap::new();
         for (name, value) in self.mcp_servers {
@@ -1164,6 +1311,7 @@ impl RawConfig {
             execution,
             env_keep,
             duo,
+            permissions,
         })
     }
 }
@@ -2133,5 +2281,70 @@ allowed_tasks = ["decide_everything"]
             negative.to_string().contains("max_total_tokens"),
             "{negative}"
         );
+    }
+
+    #[test]
+    fn permissions_default_to_no_cap_and_validate_mode_words() -> Result<(), ConfigError> {
+        assert_eq!(Config::default().permissions.mode, None);
+        let missing = Config::load(
+            &tempfile::tempdir()
+                .expect("tempdir")
+                .path()
+                .join("absent.toml"),
+        )?;
+        assert_eq!(missing.permissions.mode, None);
+
+        let manual = Config::from_str("[permissions]\nmode = \"manual\"\n")?;
+        assert_eq!(manual.permissions.mode, Some(PermissionMode::Manual));
+        let auto = Config::from_str("[permissions]\nmode = \" AUTO \"\n")?;
+        assert_eq!(auto.permissions.mode, Some(PermissionMode::Auto));
+
+        let malformed =
+            Config::from_str("[permissions]\nmode = \"administrator\"\n").expect_err("bad mode");
+        assert!(
+            malformed.to_string().contains("[permissions]"),
+            "{malformed}"
+        );
+        assert!(
+            malformed.to_string().contains("administrator"),
+            "{malformed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn project_permissions_parse_or_fail_visibly() -> Result<(), ConfigError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(load_project_permissions(dir.path())?, None);
+
+        std::fs::create_dir_all(dir.path().join(".niki")).expect("mkdir");
+        std::fs::write(
+            dir.path().join(PROJECT_PERMISSIONS_FILE),
+            "mode = \"manual\"\nread_only = true\n",
+        )
+        .expect("write");
+        let parsed = load_project_permissions(dir.path())?.expect("present");
+        assert_eq!(parsed.mode, Some(PermissionMode::Manual));
+        assert!(parsed.read_only);
+
+        std::fs::write(
+            dir.path().join(PROJECT_PERMISSIONS_FILE),
+            "mode = \"yolo\"\nextra = true\n",
+        )
+        .expect("write");
+        let unknown = load_project_permissions(dir.path()).expect_err("unknown key");
+        assert!(
+            unknown.to_string().contains("permissions.toml"),
+            "{unknown}"
+        );
+
+        std::fs::write(
+            dir.path().join(PROJECT_PERMISSIONS_FILE),
+            "mode = \"root\"\n",
+        )
+        .expect("write");
+        let invalid = load_project_permissions(dir.path()).expect_err("bad mode");
+        assert!(invalid.to_string().contains("mode = \"root\""), "{invalid}");
+        Ok(())
     }
 }

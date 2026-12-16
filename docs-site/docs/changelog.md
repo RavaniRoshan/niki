@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: cb20d2f95a9fc1f14d4d6d68a90e2204abff98ad9f52564dd4d9864466b6e9fc
+  source-sha256: bf0c8125a73ca25c124141bcb48705e9632efc98efb800d934c359490556ff13
 -->
 # Changelog
 
@@ -15,6 +15,26 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Guarded Auto is now the default approval mode across the headless run, the
+  full-screen app and ACP. Auto allows workspace file edits and simple
+  classified local `cargo` checks (`test`, `fmt`, `check`, `clippy`, `build`
+  with safe flags — never shell operators, quotes, manifest overrides or
+  environment assignments) and asks for everything else; an unknown `--mode`
+  is now a visible error. One effective-policy resolver with provenance
+  combines the built-in default, explicit user pins, configured
+  `[permissions].mode`, workspace `.niki/permissions.toml` (`mode`,
+  `read_only`) and `--read-only`/restricted execution. Configured and project
+  layers are caps that can only narrow, a malformed project file warns and
+  caps the session at Manual, and model assessments can only narrow behavior or
+  request review. New sessions show a one-time migration notice, the status bar
+  keeps the effective mode visible, `/manual` overrides at any time, and a
+  pinned mode is saved with the session view and restored on resume under any
+  cap. ACP sessions start from the resolved default, accept narrowing `mode`
+  and `readOnly` fields, and reject elevation past a configured or project cap.
+  Headless runs report consent that cannot be collected as structured data:
+  `blocked_actions` in `--output-format json`, `blocked_action` events in
+  `jsonl`, and `mode` in the JSON object. Read-only and restricted-execution
+  restrictions are retained.
 - Optional decision models: `[duo.decision]` configures a small,
   stateless, tool-free model that either peer can ask for a bounded routine
   judgment (deduplicating suggestions, ranking evidence, classifying a

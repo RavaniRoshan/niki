@@ -74,10 +74,14 @@ niki: --json is only for `niki sessions list`
 niki: doctor only diagnoses the install; drop --acp and -n to run it
 ```
 
-A headless run has nobody to answer an approval prompt. A shell command that is
-not on the allow-list is refused, the model sees the refusal as a tool result,
-and the turn still exits 0. If a job must run commands, pass `--allow` or choose
-a mode that runs them; [Permissions](/permissions) has the exact gate.
+A headless run has nobody to answer an approval prompt. Under the default
+guarded Auto, workspace file edits and simple classified local `cargo` checks
+run unattended; any other gated action is refused, the model sees the refusal
+as a tool result, the action is recorded in the structured output
+(`blocked_actions` in JSON, a `blocked_action` event in JSONL), and the turn
+still exits 0. If a job must run other commands, pass `--allow`, choose
+`--mode yolo`, or put them on the allow-list; [Permissions](/permissions) has
+the exact gate. Unknown `--mode` values fail the run before it starts.
 
 ## `--output-format json`
 
@@ -91,6 +95,9 @@ a mode that runs them; [Permissions](/permissions) has the exact gate.
 | `usage` | `input_tokens` and `output_tokens` for this turn. |
 | `session_usage` | `input_tokens`, `output_tokens` and `steps` for the session. |
 | `context_audit` | `system`, `tool_schemas`, `messages` and `total` tokens, plus `tools`, the tool count. |
+| `mode` | The effective approval mode: `manual`, `auto` or `yolo`. |
+| `capabilities` | Per-class policy map: reads, edits, commands, network, integrations and questions. |
+| `blocked_actions` | Actions that needed consent nobody could give: each has `tool`, `action`, `mode` and `reason` (`consent_unavailable`). Empty when nothing was blocked. |
 | `stop` | `end_turn`, `tool_use`, `max_tokens`, `cancelled`, `step_limit` or `other`. |
 | `session` | The session id, or null when the turn was not saved. |
 
@@ -112,6 +119,7 @@ so pass `--quiet` when a job's log should hold only the result.
 | `tool_call` | `id`, `name`, `arguments` (the parsed JSON, or `{"raw": …}` when it does not parse) |
 | `tool_result` | `id`, `name`, `ok`, `text`, `truncated` when the text was cut, and `process` when a command ran |
 | `usage` | `input`, `output`, `total` |
+| `blocked_action` | `tool`, `action`, `mode`, `reason` — written before `end` for actions refused because consent was unavailable |
 | `error` | `message` |
 | `end` | `reason`, `steps`, `tool_calls`, `usage` with `input` and `output` |
 
@@ -182,6 +190,13 @@ images; `initialize` reports `loadSession` for that capability and advertises
 image prompts, which are decoded and persisted like the app's.
 Sessions from `--acp` are saved in the same `sessions.db` as the app and
 headless runs, so their ids work with `niki sessions list` and `--resume`.
+New sessions start in the effective default (guarded Auto unless `--mode` or a
+cap says otherwise). `session/new` and `session/load` accept optional `mode`
+and `readOnly` fields: `mode` can only narrow the resolved default, and
+`readOnly: true` refuses workspace writes for that session. A configured
+`[permissions].mode` or project `.niki/permissions.toml` caps the session:
+`session/set_mode` and the `mode` config option reject a looser mode with a
+`-32602` error naming the cap.
 
 The first frames of a session:
 
@@ -263,8 +278,9 @@ niki -n "run the test suite and write a short summary to test-report.md" \
 The same lines work as the body of a CI step. `--allow` keeps the commands the
 turn needs from waiting for an approval nobody can give; without it, an
 ungated command is refused and the turn still exits 0. `--output-format json`
-leaves the answer, the token counts and the stop reason in `turn.json`, and
-`--quiet` keeps the job log free of tool lines.
+leaves the answer, the token counts, the effective mode, any blocked actions
+and the stop reason in `turn.json`, and `--quiet` keeps the job log free of
+tool lines.
 
 Add `niki doctor` before the turn when a missing key should fail the job with a
 named cause rather than a provider error.

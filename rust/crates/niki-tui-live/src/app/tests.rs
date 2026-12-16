@@ -5713,3 +5713,137 @@ fn escape_closes_the_argument_list_and_keeps_the_draft() {
     assert!(app.arguments().is_none());
     assert_eq!(app.composer.text(), "/theme ");
 }
+
+#[test]
+fn a_pinned_mode_is_restored_with_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/manual");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert_eq!(second.take_pending_mode(), Some(Mode::Manual));
+    assert!(
+        second
+            .transcript
+            .rows()
+            .iter()
+            .any(|row| row.text.contains("restored pinned approval mode: manual")),
+        "the restore is reported"
+    );
+    assert_eq!(second.take_pending_mode(), None, "handed over once");
+}
+
+#[test]
+fn a_restored_pin_is_capped_and_the_cap_refuses_elevation() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/yolo");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Yolo))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.set_mode_cap(Some(Mode::Manual));
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert_eq!(second.take_pending_mode(), Some(Mode::Manual));
+    assert!(
+        second.transcript.rows().iter().any(|row| row
+            .text
+            .contains("policy caps the restored approval mode at manual")),
+        "the cap is reported"
+    );
+
+    type_text(&mut second, "/yolo");
+    assert_eq!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert!(
+        second.transcript.rows().iter().any(|row| row
+            .text
+            .contains("approval mode is capped at manual by policy")),
+        "the refused elevation is reported"
+    );
+    assert_eq!(
+        press(&mut second, KeyCode::BackTab),
+        Some(Command::Mode(Mode::Manual)),
+        "cycling also stays under the cap"
+    );
+}
+
+#[test]
+fn an_explicit_run_mode_keeps_the_saved_pin_out_of_the_way() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/manual");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.set_restore_mode_pin(false);
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Auto);
+    assert_eq!(second.take_pending_mode(), None);
+}

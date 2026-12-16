@@ -122,6 +122,8 @@ struct WorkspaceSnapshot {
     inspector_tabs: Vec<String>,
     active_inspector_tab: usize,
     rail_mode: RailMode,
+    /// The approval mode the person pinned, restored with the session.
+    pinned_mode: Option<Mode>,
 }
 
 /// The display state a session reopens with, and the facts resume reports.
@@ -186,6 +188,10 @@ impl SavedView {
             .get("expanded")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        let pinned_mode = value
+            .get("pinned_mode")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Mode::parse);
         // Layout fields are additive: a view saved before they existed opens
         // with the defaults a fresh workspace uses, and the stored `v` stays
         // 1 so an older binary can still read the fields it knows.
@@ -301,6 +307,7 @@ impl SavedView {
                 max_conversation_width,
                 inspector_tabs,
                 active_inspector_tab,
+                pinned_mode,
             },
             check,
             revision: value
@@ -363,6 +370,7 @@ impl SavedView {
             "inspector_tabs": snapshot.inspector_tabs,
             "active_inspector_tab": snapshot.active_inspector_tab,
             "rail_mode": snapshot.rail_mode.name(),
+            "pinned_mode": snapshot.pinned_mode.map(Mode::label),
             "check": self.check.as_ref().map(|(command, word)| serde_json::json!({
                 "command": command,
                 "word": word,
@@ -773,6 +781,17 @@ pub struct App {
     pub(crate) workspace: WorkspaceState,
     /// What each session had selected and pinned when the person left it.
     workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// The approval mode the person pinned with `/manual`, `/auto`, `/yolo`
+    /// or Shift+Tab, restored with a saved session.
+    pinned_mode: Option<Mode>,
+    /// The mode policy caps this session at, when a configured or project
+    /// restriction sets one.
+    mode_cap: Option<Mode>,
+    /// Whether a restored session's pinned mode applies; off when the person
+    /// named a mode explicitly for this run.
+    restore_mode_pin: bool,
+    /// A mode restored for the next turn, handed to the worker after a switch.
+    pending_mode: Option<Mode>,
     /// A splitter the pointer or F2 is resizing, with the sizes it started
     /// from so Esc can put them back. Transient UI state: never saved.
     resize_capture: Option<ResizeCapture>,
@@ -949,6 +968,10 @@ impl App {
             viewport: (80, 24),
             workspace: WorkspaceState::default(),
             workspace_memory: BTreeMap::new(),
+            pinned_mode: None,
+            mode_cap: None,
+            restore_mode_pin: true,
+            pending_mode: None,
             resize_capture: None,
             file_search: false,
             rail_filtering: false,
@@ -987,6 +1010,29 @@ impl App {
     /// Offer these models to the model picker.
     pub fn set_models(&mut self, models: ModelPicker) {
         self.models = models;
+    }
+
+    /// Cap this session's approval mode; a user change can narrow it, never
+    /// elevate it above the cap.
+    pub fn set_mode_cap(&mut self, cap: Option<Mode>) {
+        self.mode_cap = cap;
+    }
+
+    /// Whether a resumed session restores the mode the person pinned in it.
+    pub fn set_restore_mode_pin(&mut self, restore: bool) {
+        self.restore_mode_pin = restore;
+    }
+
+    /// Take the mode restored for a switched session, so the host can apply
+    /// it to that session's worker.
+    pub fn take_pending_mode(&mut self) -> Option<Mode> {
+        self.pending_mode.take()
+    }
+
+    /// Narrow `mode` to this session's cap, when one is set.
+    pub(super) fn constrain_mode(&self, mode: Mode) -> Mode {
+        self.mode_cap
+            .map_or(mode, |cap| niki_policy::strictest(mode, cap))
     }
 
     /// Remember the configuration and the file it came from, which `/connect`
@@ -2217,7 +2263,15 @@ impl App {
                 None
             }
             Action::ToggleAutoApprove => {
-                let mode = self.status.mode.cycle();
+                let requested = self.status.mode.cycle();
+                let mode = self.constrain_mode(requested);
+                if mode != requested {
+                    self.transcript.push_notice(format!(
+                        "approval mode is capped at {} by policy",
+                        mode.label()
+                    ));
+                }
+                self.pinned_mode = Some(mode);
                 self.status.mode = mode;
                 Some(Command::Mode(mode))
             }
@@ -3698,7 +3752,7 @@ impl App {
             Decision::Ask => {
                 let message = format!(
                     "refused: `{command}` needs approval and this run has nobody to ask \
-                     (mode: {}). Set the mode to auto, add the command to the allow-list, \
+                     (mode: {}). Set the mode to yolo, add the command to the allow-list, \
                      or run it yourself.",
                     self.status.mode.label()
                 );

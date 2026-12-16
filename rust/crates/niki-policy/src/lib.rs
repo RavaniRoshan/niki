@@ -13,6 +13,12 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod effective;
+pub use effective::{
+    EffectivePolicy, LocalCheckKind, ModelAssessment, PolicyInputs, PolicySource, Provenance,
+    classify_local_check, parse_mode, resolve_policy, strictest,
+};
+
 /// The live approval mode behind Shift+Tab.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -44,6 +50,12 @@ impl Mode {
             Self::Auto => "auto",
             Self::Yolo => "yolo",
         }
+    }
+
+    /// Parse one mode word (`manual`, `auto` or `yolo`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        parse_mode(raw)
     }
 }
 
@@ -331,15 +343,19 @@ pub enum Decision {
 /// Decide a gated command for `mode`.
 ///
 /// Manual asks unless the allow-list permits the command; Auto allows a
-/// permit and asks otherwise; YOLO allows everything the policy does not deny.
-/// A policy denial is always [`Decision::Deny`] and no mode can upgrade it —
-/// here that is the blank command, which has nothing to run.
+/// permit and a guarded local test/format/check/build command, and asks
+/// otherwise; YOLO allows everything the policy does not deny. A policy denial
+/// is always [`Decision::Deny`] and no mode can upgrade it — here that is the
+/// blank command, which has nothing to run.
 #[must_use]
 pub fn decide(mode: Mode, allow: &AllowList, command: &str) -> Decision {
     if command.trim().is_empty() {
         return Decision::Deny;
     }
-    if mode == Mode::Yolo || allow.permits(command) {
+    if mode == Mode::Yolo
+        || allow.permits(command)
+        || (mode == Mode::Auto && classify_local_check(command).is_some())
+    {
         Decision::Allow
     } else {
         Decision::Ask

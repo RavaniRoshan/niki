@@ -22,7 +22,7 @@ claim here is covered by a `TestBackend` buffer test in
 
 ──────────────────────────────────────────────────────────────────────────
 › Ask Niki to do anything
-ollama:test-model · manual · idle · ~/project
+ollama:test-model · auto · idle · ~/project
 / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
 ```
 
@@ -89,6 +89,12 @@ The branch field appears only inside a repository, and never for a detached
 HEAD. While a turn waits for an answer the state field carries the spinner; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
+
+The approval-mode field always shows the effective mode. New sessions start in
+guarded Auto and print a one-time migration notice; `/manual` (or Shift+Tab)
+overrides it at any time. A mode you pin is stored with the session view and
+restored when the session is resumed, narrowed to any configured or project cap
+in force, and a cap refuses an attempt to elevate it with a notice.
 
 Line two carries both halves of what is left:
 

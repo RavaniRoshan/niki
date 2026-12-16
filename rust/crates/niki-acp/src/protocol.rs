@@ -157,7 +157,7 @@ fn mode_words(mode: Mode) -> (&'static str, &'static str) {
         Mode::Manual => ("Manual", "Ask before a command or gated tool runs"),
         Mode::Auto => (
             "Auto",
-            "Run allow-listed commands without asking; ask for the rest",
+            "Guarded Auto: allow safe reads, edits and local checks; ask for the rest",
         ),
         Mode::Yolo => ("YOLO", "Run everything the policy permits without asking"),
     }

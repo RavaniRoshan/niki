@@ -87,12 +87,13 @@ pub fn planner_system() -> String {
 
 /// The approval mode a planner lane runs under.
 ///
-/// Read tools need nobody's approval in any mode, so `Manual` costs the
-/// planner nothing and keeps it from ever auto-approving anything if the
-/// tool set is ever widened by a future change.
+/// Guarded Auto is the session default for both Duo peers. The planner's tool
+/// allow-list admits only read-only evidence tools, which Auto already permits
+/// without asking; keeping the role's own allow-list in force means a widened
+/// tool set still has to pass the policy gate.
 #[must_use]
 pub fn planner_mode() -> Mode {
-    Mode::Manual
+    Mode::Auto
 }
 
 #[cfg(test)]
@@ -131,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn the_planner_mode_never_auto_approves() {
-        assert_eq!(planner_mode(), Mode::Manual);
+    fn the_planner_runs_under_guarded_auto_by_default() {
+        assert_eq!(planner_mode(), Mode::Auto);
     }
 }

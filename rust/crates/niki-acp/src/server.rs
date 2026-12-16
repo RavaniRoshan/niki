@@ -7,7 +7,7 @@
 //! `session/request_permission` and waits for the answer.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, Approval, ApprovalRequest, Approver, CancelHandle, Mode, RunOutcome, StopReason,
+    WriteAccess,
 };
+use niki_policy::strictest;
 use niki_provider::{Image, Message, StopKind};
 use niki_session::{Message as StoredMessage, SessionStore};
 use serde::Deserialize;
@@ -34,6 +36,8 @@ pub struct SessionSeed {
     pub cwd: PathBuf,
     /// Mode in force when the agent is built.
     pub mode: Mode,
+    /// Write access in force when the agent is built.
+    pub writes: WriteAccess,
     /// Raised when the client sends `session/cancel`.
     pub cancel: CancelHandle,
     /// Asks the editor for permission, and waits for its answer.
@@ -51,20 +55,56 @@ pub struct SessionSeed {
 /// protocol, the session store and the approval round-trip.
 pub type AgentFactory = Box<dyn Fn(SessionSeed) -> Result<Agent, String> + Send + Sync>;
 
+/// A workspace restriction the host reads from project configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectPolicy {
+    /// A mode cap the project sets; it can only narrow the session mode.
+    pub mode: Option<Mode>,
+    /// Whether the project forbids writes.
+    pub read_only: bool,
+}
+
+/// Reads a workspace's project restrictions for one session.
+pub type ProjectPolicyReader = Arc<dyn Fn(&Path) -> Result<ProjectPolicy, String> + Send + Sync>;
+
 /// How the server behaves outside the protocol.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerOptions {
     /// SQLite file to persist sessions in, or `None` to keep them in memory.
     pub store: Option<PathBuf>,
     /// Mode a new session starts in.
     pub default_mode: Mode,
+    /// A mode cap the host configured; it can only narrow the session mode.
+    pub mode_cap: Option<Mode>,
+    /// Write access a new session starts with.
+    pub writes: WriteAccess,
+    /// Reads per-workspace restrictions from the session's working directory.
+    pub project_policy: Option<ProjectPolicyReader>,
+}
+
+impl std::fmt::Debug for ServerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerOptions")
+            .field("store", &self.store)
+            .field("default_mode", &self.default_mode)
+            .field("mode_cap", &self.mode_cap)
+            .field("writes", &self.writes)
+            .field(
+                "project_policy",
+                &self.project_policy.as_ref().map(|_| "<policy>"),
+            )
+            .finish()
+    }
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
         Self {
             store: None,
-            default_mode: Mode::Manual,
+            default_mode: Mode::Auto,
+            mode_cap: None,
+            writes: WriteAccess::default(),
+            project_policy: None,
         }
     }
 }
@@ -88,6 +128,27 @@ impl ServerOptions {
         self.default_mode = mode;
         self
     }
+
+    /// Cap every session's mode at `mode`.
+    #[must_use]
+    pub fn with_mode_cap(mut self, mode: Option<Mode>) -> Self {
+        self.mode_cap = mode;
+        self
+    }
+
+    /// Start new sessions with `writes`.
+    #[must_use]
+    pub fn with_writes(mut self, writes: WriteAccess) -> Self {
+        self.writes = writes;
+        self
+    }
+
+    /// Read per-workspace restrictions through `policy`.
+    #[must_use]
+    pub fn with_project_policy(mut self, policy: Option<ProjectPolicyReader>) -> Self {
+        self.project_policy = policy;
+        self
+    }
 }
 
 type Factory = dyn Fn(SessionSeed) -> Result<Agent, String> + Send + Sync;
@@ -98,6 +159,9 @@ pub(crate) struct Server {
     store: Option<Arc<Mutex<SessionStore>>>,
     sessions: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
     default_mode: Mode,
+    mode_cap: Option<Mode>,
+    writes: WriteAccess,
+    project_policy: Option<ProjectPolicyReader>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +174,10 @@ struct InitializeParams {
 #[serde(rename_all = "camelCase")]
 struct NewSessionParams {
     cwd: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    read_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +185,10 @@ struct NewSessionParams {
 struct LoadSessionParams {
     cwd: String,
     session_id: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    read_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -152,15 +224,72 @@ impl Server {
         factory: Arc<Factory>,
         connection: Connection,
         store: Option<Arc<Mutex<SessionStore>>>,
-        default_mode: Mode,
+        options: ServerOptions,
     ) -> Self {
         Self {
             factory,
             connection,
             store,
             sessions: tokio::sync::Mutex::new(HashMap::new()),
-            default_mode,
+            default_mode: options.default_mode,
+            mode_cap: options.mode_cap,
+            writes: options.writes,
+            project_policy: options.project_policy,
         }
+    }
+
+    /// Resolve one session's starting mode, write access and hard mode cap.
+    ///
+    /// The project file and any client-requested mode can only narrow the
+    /// resolved default; neither can elevate it. A malformed project file is
+    /// reported on stderr and capped at Manual, the safe side.
+    fn session_policy(
+        &self,
+        cwd: &Path,
+        requested_mode: Option<&str>,
+        requested_read_only: Option<bool>,
+    ) -> Result<(Mode, WriteAccess, Option<Mode>), RpcError> {
+        let project = match &self.project_policy {
+            Some(read) => match read(cwd) {
+                Ok(project) => project,
+                Err(error) => {
+                    eprintln!(
+                        "niki: warning: ignoring malformed project permissions: {error}; \
+                         keeping manual for this session"
+                    );
+                    ProjectPolicy {
+                        mode: Some(Mode::Manual),
+                        read_only: false,
+                    }
+                }
+            },
+            None => ProjectPolicy::default(),
+        };
+        let requested = match requested_mode {
+            Some(raw) => Some(protocol::mode_from_id(raw).ok_or_else(|| {
+                RpcError::invalid_params_field("mode", "must be manual, auto or yolo")
+            })?),
+            None => None,
+        };
+        let mut mode = self.default_mode;
+        let mut cap = self.mode_cap;
+        for narrowing in [project.mode, requested].into_iter().flatten() {
+            mode = strictest(mode, narrowing);
+        }
+        for tightening in [self.mode_cap, project.mode].into_iter().flatten() {
+            cap = Some(match cap {
+                Some(existing) => strictest(existing, tightening),
+                None => tightening,
+            });
+        }
+        let read_only =
+            requested_read_only == Some(true) || project.read_only || self.writes.is_denied();
+        let writes = if read_only {
+            WriteAccess::Deny
+        } else {
+            self.writes
+        };
+        Ok((mode, writes, cap))
     }
 
     pub(crate) fn respond(&self, id: Value, outcome: Result<Value, RpcError>) {
@@ -215,6 +344,8 @@ impl Server {
     async fn new_session(&self, params: Value) -> Result<Value, RpcError> {
         let params = parse::<NewSessionParams>(params)?;
         let cwd = canonical_cwd(&params.cwd)?;
+        let (mode, writes, cap) =
+            self.session_policy(&cwd, params.mode.as_deref(), params.read_only)?;
         let (id, store_id) = match &self.store {
             Some(store) => {
                 let created = store
@@ -230,13 +361,15 @@ impl Server {
             id.clone(),
             cwd,
             store_id,
-            self.default_mode,
+            mode,
+            writes,
+            cap,
         ));
         self.sessions.lock().await.insert(id.clone(), handle);
         Ok(json!({
             "sessionId": id,
-            "modes": protocol::modes_state(self.default_mode),
-            "configOptions": protocol::config_options(self.default_mode),
+            "modes": protocol::modes_state(mode),
+            "configOptions": protocol::config_options(mode),
         }))
     }
 
@@ -293,11 +426,15 @@ impl Server {
         let session = match existing {
             Some(session) => session,
             None => {
+                let (mode, writes, cap) =
+                    self.session_policy(&cwd, params.mode.as_deref(), params.read_only)?;
                 let session = Arc::new(SessionHandle::new(
                     params.session_id.clone(),
                     cwd,
                     Some(summary.id),
-                    self.default_mode,
+                    mode,
+                    writes,
+                    cap,
                 ));
                 self.sessions
                     .lock()
@@ -365,6 +502,7 @@ impl Server {
                 session_id: session.id.clone(),
                 cwd: session.cwd.clone(),
                 mode: inner.mode,
+                writes: session.writes,
                 cancel: session.control.cancel.clone(),
                 approver: permission_approver(
                     self.connection.clone(),
@@ -419,6 +557,7 @@ impl Server {
             .session(&params.session_id)
             .await
             .ok_or_else(|| RpcError::resource_not_found(&params.session_id))?;
+        restrict_mode(&session, mode)?;
         let mut inner = session.inner.lock().await;
         if let Some(agent) = inner.agent.as_mut() {
             agent.set_mode(mode);
@@ -446,6 +585,7 @@ impl Server {
             .session(&params.session_id)
             .await
             .ok_or_else(|| RpcError::resource_not_found(&params.session_id))?;
+        restrict_mode(&session, mode)?;
         let mut inner = session.inner.lock().await;
         if let Some(agent) = inner.agent.as_mut() {
             agent.set_mode(mode);
@@ -557,6 +697,19 @@ impl Server {
             json!({ "sessionId": session.id, "update": update }),
         );
     }
+}
+
+/// Refuse a requested mode looser than the session's hard cap.
+fn restrict_mode(session: &SessionHandle, mode: Mode) -> Result<(), RpcError> {
+    if let Some(cap) = session.mode_cap
+        && strictest(mode, cap) != mode
+    {
+        return Err(RpcError::invalid_params_message(format!(
+            "session policy restricts the mode to {}",
+            protocol::mode_id(cap)
+        )));
+    }
+    Ok(())
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(params: Value) -> Result<T, RpcError> {

@@ -21,20 +21,45 @@ user account when you need a boundary over everything; see
 <kbd>Shift</kbd>+<kbd>Tab</kbd> cycles **Manual → Auto → YOLO**, and the status
 bar names the active mode. `--mode manual|auto|yolo` selects the startup mode.
 
-| Mode | Shell commands that run without asking |
+| Mode | What runs without asking |
 | --- | --- |
-| Manual | Only commands on the allow-list. Everything else asks. |
-| Auto | The same as Manual, plus a built-in file write whose target resolves inside the workspace runs unattended. There is no classifier in this build. |
+| Manual | Shell commands on the allow-list only. Everything else asks. |
+| Auto (guarded) | Allow-listed commands, built-in file writes whose target resolves inside the workspace, and simple classified local checks (`cargo test`, `cargo fmt`, `cargo check`, `cargo clippy`, `cargo build` with safe flags and targets). Everything else asks. |
 | YOLO | Every command the policy does not deny. Nothing asks. |
 
-Manual is the default. An unknown `--mode` value prints a warning and starts in
-Manual.
+Guarded Auto is the default for a new session across the app, headless runs and
+ACP sessions. An explicit `--mode manual|auto|yolo` pins the choice, and an
+unknown value is a visible error: the run does not start. The first session
+under the new default prints a one-time migration notice; `/manual` (or
+<kbd>Shift</kbd>+<kbd>Tab</kbd>) switches modes at any time. The status bar
+always names the effective mode, and a mode you pin in the app is saved with
+the session and restored when you resume.
+
+### Policy caps
+
+Every entry point resolves one effective policy, recording what each input did
+and why. Two configuration layers can narrow the chosen mode and writes; they
+cannot elevate them:
+
+- In `config.toml`, `[permissions].mode` sets a configured mode cap.
+- In the workspace, `.niki/permissions.toml` may set `mode` and `read_only`.
+  It is a project restriction only: `mode = "yolo"` in a project file cannot
+  lift the default Auto, and `read_only = true` refuses file writes like
+  `--read-only`. A malformed project file is reported as a visible warning and
+  caps the session at Manual.
+
+ACP sessions honor a stricter client contract: `session/new` and
+`session/load` accept an optional `mode` (which can only narrow the resolved
+default) and `readOnly` flag, and `session/set_mode` or the `mode` config
+option refuses a value looser than the configured or project cap.
 
 ## Read-only sessions
 
 `--read-only` refuses the writes the file tools would make, in every mode
-including YOLO. A refused write comes back to the model as a tool result that
-names the switch, so it can say what it would change instead of changing it.
+including YOLO (`read_only = true` in `.niki/permissions.toml` does the same
+for the workspace, and ACP's `readOnly` narrows one session). A refused write
+comes back to the model as a tool result that names the switch, so it can say
+what it would change instead of changing it.
 
 Reads are unaffected. A shell command still follows `--mode` and `--allow`,
 because a command is approved as a command line rather than as a write; pair
@@ -57,9 +82,16 @@ For one shell call, the policy answers in this order:
 1. An empty command is refused. No mode can upgrade that refusal.
 2. In YOLO, the command runs.
 3. If the command is on the allow-list, it runs.
-4. Otherwise the call asks: the full-screen app shows the approval prompt, an
+4. In Auto, a command classified as a simple local check — a single `cargo
+   test`, `cargo fmt`, `cargo check`, `cargo clippy` or `cargo build` with safe
+   flags and no shell operators, quotes, environment assignments, toolchain
+   selection or manifest overrides — runs. The classifier inspects the actual
+   command line; a familiar program name alone is not enough.
+5. Otherwise the call asks: the full-screen app shows the approval prompt, an
    ACP session sends `session/request_permission` to the editor, and a headless
-   run has nobody to ask and reports a refusal to the model.
+   run has nobody to ask. It reports a refusal to the model and records the
+   blocked action in its structured output (`blocked_actions` in JSON,
+   `blocked_action` events in JSONL) with the tool, action, mode and reason.
 
 The prompt offers three answers. `y` or `a` runs the call once. `s` allows it
 for the rest of the session: a shell rule records the program and the exact

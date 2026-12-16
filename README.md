@@ -161,14 +161,20 @@ mode.
 | Mode | What runs without asking first |
 | --- | --- |
 | Manual | Every gated action asks, except shell commands on the allow-list. |
-| Auto | Allow-listed shell commands and writes inside the workspace run; everything else asks. |
+| Auto (default) | Allow-listed shell commands, writes inside the workspace and simple classified local `cargo` checks run; everything else asks. |
 | YOLO | Everything the policy allows runs unsupervised. |
+
+Guarded Auto is the default across the app, headless runs and ACP sessions.
+Explicit `--mode`, `[permissions].mode` in config and `.niki/permissions.toml`
+in the workspace combine through one resolver: the configured and project
+layers are caps that can only narrow the mode, never elevate it, and a
+malformed project file warns and stays at Manual.
 
 None of the modes is a sandbox: Niki runs with your user's permissions. The
 workspace path boundary keeps file tools inside the project unless the
 configuration widens it. A headless run has nobody to ask, so a gated action is
-reported back to the model as a refusal; pass `--mode auto` or `--mode yolo` when
-that is what you want.
+reported back to the model as a refusal and listed in its structured output;
+pass `--allow`, `--mode yolo` or a compatible mode when that is what you want.
 
 `--read-only` is the second axis: it refuses the writes `write_file` and
 `edit_file` would make, in every mode including YOLO, so an exploration session

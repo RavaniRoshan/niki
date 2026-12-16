@@ -44,7 +44,15 @@ impl App {
             }
         };
         match command {
-            SlashCommand::Mode(mode) => {
+            SlashCommand::Mode(requested) => {
+                let mode = self.constrain_mode(requested);
+                if mode != requested {
+                    self.transcript.push_notice(format!(
+                        "approval mode is capped at {} by policy",
+                        mode.label()
+                    ));
+                }
+                self.pinned_mode = Some(mode);
                 self.status.mode = mode;
                 self.transcript
                     .push_notice(format!("approval mode: {}", mode.label()));

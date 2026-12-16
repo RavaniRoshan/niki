@@ -1605,3 +1605,210 @@ fn read_only_refuses_writes_and_hides_them_from_discovery() {
     );
     assert!(requests[1].contains("read-only"), "{}", requests[1]);
 }
+
+/// A turn whose scripted model calls the shell tool with `command`.
+fn shell_command_turn(command: &str) -> String {
+    sse(&[
+        json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "id": "call_1",
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "arguments": json!({ "command": command }).to_string()
+            }
+        }]}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+    ])
+}
+
+#[test]
+fn headless_json_reports_a_blocked_action_when_consent_is_unavailable() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, _seen) = serve(vec![
+        shell_command_turn("touch should-not-exist.txt"),
+        answer_turn(),
+    ]);
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "touch a file",
+            "--mode",
+            "manual",
+            "--output-format",
+            "json",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    assert_eq!(value["mode"], "manual");
+    let blocked = value["blocked_actions"]
+        .as_array()
+        .expect("blocked_actions is an array");
+    assert_eq!(blocked.len(), 1, "{stdout}");
+    assert_eq!(blocked[0]["tool"], "shell");
+    assert_eq!(blocked[0]["action"], "touch should-not-exist.txt");
+    assert_eq!(blocked[0]["mode"], "manual");
+    assert_eq!(blocked[0]["reason"], "consent_unavailable");
+    assert!(
+        !workspace.path().join("should-not-exist.txt").exists(),
+        "a blocked action does not run"
+    );
+}
+
+#[test]
+fn headless_jsonl_streams_a_blocked_action_event() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, _seen) = serve(vec![
+        shell_command_turn("touch should-not-exist.txt"),
+        answer_turn(),
+    ]);
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "touch a file",
+            "--mode",
+            "manual",
+            "--output-format",
+            "jsonl",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let values = jsonl_objects(&stdout);
+    let blocked: Vec<&Value> = values
+        .iter()
+        .filter(|value| value["type"] == "blocked_action")
+        .collect();
+    assert_eq!(blocked.len(), 1, "{stdout}");
+    assert_eq!(blocked[0]["tool"], "shell");
+    assert_eq!(blocked[0]["action"], "touch should-not-exist.txt");
+    assert_eq!(blocked[0]["mode"], "manual");
+    assert_eq!(blocked[0]["reason"], "consent_unavailable");
+    assert_eq!(values.last().expect("end")["type"], "end");
+}
+
+#[test]
+fn headless_defaults_to_guarded_auto_and_says_so_once() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, _seen) = serve(vec![answer_turn()]);
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args(["-n", "say hello", "--output-format", "json"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    assert_eq!(
+        value["mode"], "auto",
+        "the built-in default is guarded auto"
+    );
+    assert_eq!(
+        stderr
+            .matches("guarded auto is now the default approval mode")
+            .count(),
+        1,
+        "the migration notice appears once: {stderr}"
+    );
+}
+
+#[test]
+fn a_config_permissions_cap_narrows_a_headless_run() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, _seen) = serve(vec![answer_turn()]);
+    let config = config_dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[models]\ndefault = \"mock:mock-model\"\n\n[providers.mock]\nbase_url = \"{base_url}\"\napi_key_env = \"NIKI_TEST_KEY\"\n\n[permissions]\nmode = \"manual\"\n"
+        ),
+    )
+    .expect("config");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "say hello",
+            "--mode",
+            "yolo",
+            "--output-format",
+            "json",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    assert_eq!(value["mode"], "manual", "the configured cap wins");
+}

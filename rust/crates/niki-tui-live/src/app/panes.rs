@@ -1126,6 +1126,7 @@ impl App {
                 .collect(),
             active_inspector_tab: self.workspace.active_tab_index(),
             rail_mode: self.workspace.rail_mode,
+            pinned_mode: self.pinned_mode,
         };
         let view = SavedView {
             snapshot: snapshot.clone(),
@@ -1246,6 +1247,26 @@ impl App {
             self.workspace.focus = Pane::Conversation;
             self.workspace.dock_open = false;
             self.workspace.maximized = false;
+        }
+        if self.restore_mode_pin
+            && let Some(pin) = snapshot.pinned_mode
+        {
+            let effective = self.constrain_mode(pin);
+            self.pinned_mode = Some(effective);
+            if effective != pin {
+                self.transcript.push_notice(format!(
+                    "policy caps the restored approval mode at {}",
+                    effective.label()
+                ));
+            }
+            if self.status.mode != effective {
+                self.status.mode = effective;
+                self.pending_mode = Some(effective);
+                self.transcript.push_notice(format!(
+                    "restored pinned approval mode: {}; /manual overrides it",
+                    effective.label()
+                ));
+            }
         }
         self.file_search = false;
         if self.workspace.rail_mode == RailMode::Files {

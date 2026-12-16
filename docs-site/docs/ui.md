@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e256c4fd7d08818f2754568fbd4daf47d7fe5ce0c0882f951c1cfda7cfebdf3f
+  source-sha256: f19703e4d248bb82b0be4df28958601f526a5e792c0540041c305abf77ca2ef8
 -->
 # Niki Agent — the interface
 
@@ -27,7 +27,7 @@ claim here is covered by a `TestBackend` buffer test in
 
 ──────────────────────────────────────────────────────────────────────────
 › Ask Niki to do anything
-ollama:test-model · manual · idle · ~/project
+ollama:test-model · auto · idle · ~/project
 / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
 ```
 
@@ -94,6 +94,12 @@ The branch field appears only inside a repository, and never for a detached
 HEAD. While a turn waits for an answer the state field carries the spinner; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
+
+The approval-mode field always shows the effective mode. New sessions start in
+guarded Auto and print a one-time migration notice; `/manual` (or Shift+Tab)
+overrides it at any time. A mode you pin is stored with the session view and
+restored when the session is resumed, narrowed to any configured or project cap
+in force, and a cap refuses an attempt to elevate it with a notice.
 
 Line two carries both halves of what is left:
 

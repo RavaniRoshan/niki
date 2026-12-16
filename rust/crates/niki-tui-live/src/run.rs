@@ -427,6 +427,9 @@ impl SessionSupervisor {
         if !history.is_empty() {
             worker.load_history(history);
         }
+        if let Some(mode) = app.take_pending_mode() {
+            worker.set_mode(mode);
+        }
         self.sessions.push(Supervised {
             app,
             worker,
@@ -495,6 +498,9 @@ impl SessionSupervisor {
                     if !history.is_empty() {
                         worker.load_history(history);
                     }
+                    if let Some(mode) = app.take_pending_mode() {
+                        worker.set_mode(mode);
+                    }
                     self.sessions.push(Supervised {
                         app,
                         worker,
@@ -515,6 +521,9 @@ impl SessionSupervisor {
         };
         if let Command::LoadHistory(messages) = command {
             self.sessions[self.active].worker.load_history(messages);
+            if let Some(mode) = self.sessions[self.active].app.take_pending_mode() {
+                self.sessions[self.active].worker.set_mode(mode);
+            }
         }
         true
     }
@@ -805,6 +814,9 @@ impl SessionSupervisor {
             }
             Command::LoadHistory(messages) => {
                 self.sessions[index].worker.load_history(messages);
+                if let Some(mode) = self.sessions[index].app.take_pending_mode() {
+                    self.sessions[index].worker.set_mode(mode);
+                }
                 Routed::None
             }
             Command::SwitchSession(id) => {

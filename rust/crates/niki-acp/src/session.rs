@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use niki_agent::{Agent, CancelHandle, Mode};
+use niki_agent::{Agent, CancelHandle, Mode, WriteAccess};
 use niki_provider::Message;
 use niki_session::SessionId;
 
@@ -96,6 +96,10 @@ pub(crate) struct SessionHandle {
     pub(crate) cwd: PathBuf,
     pub(crate) store_id: Option<SessionId>,
     pub(crate) control: Arc<Control>,
+    /// Write access this session resolved at creation.
+    pub(crate) writes: WriteAccess,
+    /// Hard mode cap this session resolved at creation.
+    pub(crate) mode_cap: Option<Mode>,
     pub(crate) inner: tokio::sync::Mutex<Inner>,
 }
 
@@ -111,12 +115,21 @@ pub(crate) struct Inner {
 }
 
 impl SessionHandle {
-    pub(crate) fn new(id: String, cwd: PathBuf, store_id: Option<SessionId>, mode: Mode) -> Self {
+    pub(crate) fn new(
+        id: String,
+        cwd: PathBuf,
+        store_id: Option<SessionId>,
+        mode: Mode,
+        writes: WriteAccess,
+        mode_cap: Option<Mode>,
+    ) -> Self {
         Self {
             id,
             cwd,
             store_id,
             control: Arc::new(Control::new(CancelHandle::new())),
+            writes,
+            mode_cap,
             inner: tokio::sync::Mutex::new(Inner {
                 mode,
                 agent: None,

@@ -154,6 +154,8 @@ pub struct Agent {
     learned_window: Option<u32>,
     /// What compaction and shrinking took out of the conversation.
     archive: Archive,
+    /// Actions refused because nobody could be asked for consent.
+    blocked_actions: Vec<crate::BlockedAction>,
 }
 
 impl Agent {
@@ -186,6 +188,7 @@ impl Agent {
             truncation_warned: false,
             learned_window: None,
             archive: Archive::new(),
+            blocked_actions: Vec::new(),
         }
     }
 
@@ -204,6 +207,12 @@ impl Agent {
     #[must_use]
     pub fn history(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Gated actions refused because no approver could collect consent.
+    #[must_use]
+    pub fn blocked_actions(&self) -> &[crate::BlockedAction] {
+        &self.blocked_actions
     }
 
     /// Replace the approval mode and shell allow-list.
@@ -527,6 +536,7 @@ impl Agent {
         F: FnMut(&AgentEvent),
     {
         let prompt = prompt.into();
+        self.blocked_actions.clear();
         let _ = self.drain_steering();
         let prompt_outcome = self.run_prompt_hooks(&prompt, on_event);
         self.messages.push(Message::user_with_images(
@@ -1410,12 +1420,21 @@ impl Agent {
         }
 
         let request = self.approval_request(name, args);
+        let blocked = crate::BlockedAction {
+            tool: name.to_owned(),
+            action: request.command.clone(),
+            mode: self.mode,
+            reason: "consent_unavailable",
+        };
         match self.ask(request).await {
-            None => Err(format!(
-                "refused: `{name}` needs approval and this run has nobody to ask (mode: {}). \
-                 Approve it in the full-screen app or set the mode to yolo.",
-                self.mode.label()
-            )),
+            None => {
+                self.blocked_actions.push(blocked);
+                Err(format!(
+                    "refused: `{name}` needs approval and this run has nobody to ask (mode: {}). \
+                     Approve it in the full-screen app or set the mode to yolo.",
+                    self.mode.label()
+                ))
+            }
             Some(Approval::Once) => Ok(()),
             Some(Approval::Always) => {
                 self.session_allow.tools.insert(name.to_owned());
@@ -1481,13 +1500,22 @@ impl Agent {
             Decision::Ask if self.session_allow.commands.permits(command) => Ok(()),
             Decision::Ask => {
                 let request = ApprovalRequest::command(command, self.mode);
+                let blocked = crate::BlockedAction {
+                    tool: "shell".to_owned(),
+                    action: request.command.clone(),
+                    mode: self.mode,
+                    reason: "consent_unavailable",
+                };
                 match self.ask(request).await {
-                    None => Err(format!(
-                        "refused: `{command}` needs approval and this run has nobody to ask \
-                         (mode: {}). Set the mode to auto, add the command to the allow-list, \
-                         or run it yourself.",
-                        self.mode.label()
-                    )),
+                    None => {
+                        self.blocked_actions.push(blocked);
+                        Err(format!(
+                            "refused: `{command}` needs approval and this run has nobody to ask \
+                             (mode: {}). Set the mode to yolo, add the command to the allow-list, \
+                             or run it yourself.",
+                            self.mode.label()
+                        ))
+                    }
                     Some(Approval::Once) => Ok(()),
                     Some(Approval::Always) => {
                         self.session_allow.commands.add(command);

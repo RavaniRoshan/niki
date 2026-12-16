@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 202bb5c685a70e98575ad81b8ad122a853db7426bf11f05bbbba0d06552086b5
+  source-sha256: 56c8f2be4fba7dc67d87313b45d434d3ca33b96ca925f68ea48e7c492e540d2c
 -->
 # Security policy
 
@@ -61,9 +61,18 @@ the approval policy below.
   workspace root; `..`, symlinks or an absolute path that leaves the root are
   refused, not clamped.
 - **A headless run has nobody to ask.** `niki -n` installs no approval callback,
-  so a gated action is reported to the model as a refusal. An ACP session asks
-  the editor through `session/request_permission`, and that answer feeds the
-  same gate.
+  so a gated action is reported to the model as a refusal and recorded in the
+  structured output (`blocked_actions` in JSON, a `blocked_action` event in
+  JSONL). An ACP session asks the editor through `session/request_permission`,
+  and that answer feeds the same gate.
+- **One effective-policy resolver.** Every entry point resolves the same
+  guarded Auto default through one resolver with provenance. Explicit user
+  pins, `[permissions].mode` in `config.toml` and `.niki/permissions.toml` in
+  the workspace combine there: the configuration and project layers are caps
+  and can only narrow the mode, never elevate it, and a malformed project file
+  warns visibly and caps the session at Manual. Model assessments can only
+  narrow behavior or request review; nothing in model output can overturn a
+  deterministic denial.
 
 - **The restricted profile** (`--sandbox restricted`, or `profile =
   "restricted"` under `[execution]`) runs every shell command inside
@@ -88,7 +97,7 @@ mode.
 | --- | --- |
 | Built-in reads | `read_file`, `list_dir`, `grep` and `glob` run inside the workspace root in every approval mode; they change nothing. |
 | File edits | `write_file` and `edit_file` ask in Manual and Auto (Auto runs a workspace write unattended), run in YOLO, and are refused in every mode under `--read-only`. A read-only session is not offered the write tools at all. |
-| Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it, Auto allows a listed command and asks otherwise, YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is. |
+| Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it; Auto allows a listed command or a classified simple local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build` with safe flags) and asks otherwise; YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is. |
 | Network research | `web_fetch` and `web_search` go through the approval callback in Manual and Auto and run in YOLO. |
 | Integrations | An MCP tool the server did not declare read-only meets the same approval callback; a read-only one does not. |
 | Model provider | Your prompt, the context Niki assembles, and tool results. |
@@ -114,12 +123,14 @@ mode.
 - Outside the Linux restricted profile there is no kernel boundary: approval
   decides what asks, not what an approved command can do. The restricted
   profile is not implemented for macOS or Windows yet.
-- Reads and runs share one approval axis. `--read-only` refuses the writes the
-  file tools (`write_file`, `edit_file`) would make, in every mode including
-  YOLO. A shell command is a run decision, not a write decision: it follows
-  `--mode` and `--allow` as before, so a read-only session that also wants no
-  shell writes needs `--mode manual` with a narrow allow-list. An external tool
-  (MCP) declares its own access and is not covered by `--read-only`.
+- Reads and runs share one approval axis. `--read-only` (and
+  `read_only = true` in `.niki/permissions.toml` or ACP's `readOnly`) refuses
+  the writes the file tools (`write_file`, `edit_file`) would make, in every
+  mode including YOLO. A shell command is a run decision, not a write decision:
+  it follows `--mode` and `--allow` as before, so a read-only session that
+  also wants no shell writes needs `--mode manual` with a narrow allow-list.
+  An external tool (MCP) declares its own access and is not covered by
+  `--read-only`.
 - The workspace trust decision is asked once, in the app, when the workspace
   holds project content: "Trust this workspace" writes the same grant `niki
   trust` records, and declining writes nothing so the next launch asks again.
@@ -137,6 +148,10 @@ niki --version                       # confirm the version you run
 niki --mode manual                   # ask before every non-allow-listed command
 niki --allow 'git*,cargo*'           # a narrow shell allow-list
 ```
+
+The default is guarded Auto. Keep `[permissions].mode = "manual"` in
+`config.toml` (or a workspace `.niki/permissions.toml`) when every session on
+the machine or in a repository should stay stricter.
 
 - Do not set the shell allow-list to `all` outside a throwaway container.
 - Review `.niki/hooks.json` and every `.niki/skills/` directory in a repository

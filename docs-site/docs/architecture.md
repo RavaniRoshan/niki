@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/ARCHITECTURE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: ba8beebb8f968b092ae9bff51b432606d361e0b2f140e0cca32771831ca031ea
+  source-sha256: c16cce1e92aaf3022e17faa10059f3e62a122ef9304e26b0fe849fd60385cadf
 -->
 # How Niki Agent fits together
 
@@ -46,7 +46,7 @@ reached, or when the person cancels.
 | `niki-tools` | `read_file`, `write_file`, `edit_file`, `list_dir`, `shell`, `grep`, `glob`, all rooted at the workspace. |
 | `niki-exec` | The one place that picks the platform shell (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows) for the shell tool, background processes and hooks. |
 | `niki-subagents` | The `task` and `tasks` tools: one child agent per job with a fresh history, a shared cancel handle and a bounded step budget; `tasks` orders jobs by `depends_on`. |
-| `niki-policy` | Manual/Auto/YOLO, the shell allow-list, and the workspace path boundary. |
+| `niki-policy` | Manual/Auto/YOLO, the effective-policy resolver with provenance, the guarded local-check classifier, the shell allow-list, and the workspace path boundary. |
 | `niki-workspace` | Root detection, ignore rules, and the file index. |
 | `niki-session` | The SQLite transcript store: create, append, list, load, and the per-session summary. |
 | `niki-mcp` | MCP handshake, `tools/list`, `tools/call` over stdio and streamable HTTP; tool bridges. |
@@ -79,11 +79,15 @@ registered tool is dispatched through the same gate.
   instead of silently running.
 
   Three kinds of action reach that callback. `shell` is decided per command
-  against the allow-list. `write_file` and `edit_file` are gated as tools, and
-  `Auto` runs one unattended when its target resolves inside the workspace;
-  `Manual` asks, and a path that leaves the workspace fails resolution and
-  takes the asking path. A mutating MCP tool is always gated, because a server
-  may reach the network whatever it says it touches.
+  against the allow-list, and guarded `Auto` also runs a simple classified
+  local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build`) without
+  asking. `write_file` and `edit_file` are gated as tools, and `Auto` runs one
+  unattended when its target resolves inside the workspace; `Manual` asks, and
+  a path that leaves the workspace fails resolution and takes the asking path.
+  A mutating MCP tool is always gated, because a server may reach the network
+  whatever it says it touches. The entry points resolve the effective mode
+  through one resolver with provenance, where configured and project settings
+  are caps that can only narrow.
 
 ### Delegation and context
 
