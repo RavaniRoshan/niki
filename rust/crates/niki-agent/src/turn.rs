@@ -1071,6 +1071,10 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
+        // A steer handed in while the failing request was on the wire is the
+        // latest intent; put it in the history before folding so the rebuild
+        // keeps it verbatim and the retried request answers it.
+        let _ = self.drain_steering();
         let before = self.estimated_prompt();
         let over = |agent: &Self| forced || agent.estimated_prompt() > limit;
         let mut done = Vec::new();

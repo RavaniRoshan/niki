@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use niki_agent::{Agent, AgentConfig, AgentEvent, CancelHandle, Role};
+use niki_agent::{
+    ActionClass, Agent, AgentConfig, AgentEvent, AllowList, CancelHandle, Capability, Mode, Role,
+    Steering, WriteAccess,
+};
 use niki_provider::{
     ChatRequest, Message, Provider, ProviderError, StopReason, StreamEvent, ToolCall, Usage,
 };
@@ -389,6 +392,212 @@ async fn a_request_refused_as_too_long_is_shrunk_and_sent_once_more() {
             .iter()
             .all(|message| message.content.len() < 8_000),
         "the bulky tool output is gone"
+    );
+}
+
+struct Tap {
+    count: Arc<AtomicUsize>,
+}
+
+impl Tool for Tap {
+    fn name(&self) -> &str {
+        "tap"
+    }
+
+    fn description(&self) -> &str {
+        "Counts one local tap."
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    async fn run(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::new("tapped once"))
+    }
+}
+
+/// Replays turns and pushes a steer while the second request fails as too long.
+#[derive(Clone)]
+struct OverflowSteerer {
+    turns: Arc<Mutex<VecDeque<Turn>>>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+    steering: Steering,
+}
+
+impl OverflowSteerer {
+    fn new(turns: Vec<Turn>, steering: Steering) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(turns.into())),
+            seen: Arc::default(),
+            steering,
+        }
+    }
+
+    fn requests(&self) -> Vec<ChatRequest> {
+        self.seen.lock().expect("lock").clone()
+    }
+}
+
+impl Provider for OverflowSteerer {
+    fn name(&self) -> &str {
+        "overflow-steerer"
+    }
+
+    fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        let call = {
+            let mut seen = self.seen.lock().expect("lock");
+            seen.push(request);
+            seen.len()
+        };
+        if call == 2 {
+            self.steering
+                .push("latest user intent: keep the read-only restriction and the one tap result");
+        }
+        let events = self
+            .turns
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .unwrap_or_default();
+        futures_util::stream::iter(events).boxed()
+    }
+}
+
+#[tokio::test]
+async fn compaction_mid_turn_keeps_pending_steering_restriction_and_single_effect() {
+    let dir = tempfile::tempdir().expect("dir");
+    let steering = Steering::new();
+    let script = OverflowSteerer::new(
+        vec![
+            calls(&[("1", "tap")]),
+            vec![Err(ProviderError::Http {
+                provider: "script".to_owned(),
+                status: 400,
+                body: "prompt is too long: 210000 tokens > 200000 maximum".to_owned(),
+            })],
+            text("tapped once; read-only restriction kept"),
+            text("answered after compact"),
+        ],
+        steering.clone(),
+    );
+    let taps = Arc::new(AtomicUsize::new(0));
+    let mut registry = Registry::new();
+    registry.register(Tap {
+        count: Arc::clone(&taps),
+    });
+    let config = AgentConfig {
+        system: "RESTRICTION: read-only workspace".to_owned(),
+        max_tokens: 500,
+        ..config()
+    };
+    let mut agent = Agent::new(
+        Box::new(script.clone()),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config,
+    )
+    .with_registry(registry)
+    .with_steering(steering)
+    .with_policy(Mode::Manual, AllowList::parse(""))
+    .with_writes(WriteAccess::Deny);
+
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("tap once", &mut |event| events.push(event.clone()))
+        .await
+        .expect("the retry answers");
+
+    assert_eq!(outcome.text, "answered after compact");
+    assert_eq!(
+        taps.load(Ordering::SeqCst),
+        1,
+        "the local effect ran exactly once across the rebuild"
+    );
+    assert_eq!(tool_events(&events), vec!["start tap", "end tap"]);
+    let texts: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["answered after compact"],
+        "the summary is not an answer and the rebuilt request answers once"
+    );
+
+    let requests = script.requests();
+    assert_eq!(
+        requests.len(),
+        4,
+        "turn, overflow, summary, rebuilt retry: {:#?}",
+        requests
+            .iter()
+            .map(|request| request.messages.len())
+            .collect::<Vec<_>>()
+    );
+    for request in &requests {
+        assert_eq!(
+            request.system, "RESTRICTION: read-only workspace",
+            "the fixed restriction survives every rebuild request"
+        );
+        assert!(
+            request
+                .tools
+                .iter()
+                .all(|tool| tool.name != "write_file" && tool.name != "edit_file"),
+            "read-only tools only in every request: {:?}",
+            request
+                .tools
+                .iter()
+                .map(|tool| &tool.name)
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        requests[2].tools.is_empty(),
+        "the summary request carries no tools"
+    );
+    assert!(
+        requests[2]
+            .messages
+            .last()
+            .is_some_and(|message| message.content.contains("Write handoff notes")),
+        "the third request asks for handoff notes: {:?}",
+        requests[2].messages.last()
+    );
+    let retried = &requests[3];
+    assert!(
+        retried.tools.iter().any(|tool| tool.name == "tap"),
+        "the rebuilt turn keeps its allowed tool"
+    );
+    assert!(
+        retried.messages[0]
+            .content
+            .starts_with("Summary of the earlier conversation"),
+        "the rebuilt conversation begins with the handoff notes: {:?}",
+        retried.messages
+    );
+    assert!(
+        retried.messages.iter().any(|message| {
+            message.role == Role::User
+                && message
+                    .content
+                    .contains("latest user intent: keep the read-only restriction")
+        }),
+        "the pending steer is the latest intent in the rebuilt request: {:?}",
+        retried.messages
+    );
+    assert_eq!(agent.mode(), Mode::Manual);
+    assert_eq!(
+        agent.capability_matrix().get(&ActionClass::Write),
+        Some(&Capability::Denied),
+        "the effective write restriction is unchanged after compaction"
     );
 }
 
