@@ -111,6 +111,21 @@ impl App {
         let Some(store) = &self.sessions else {
             return None;
         };
+        let session_root = match store.find(id.as_str()) {
+            Ok(Some(summary)) => summary.cwd,
+            Ok(None) => self.status.cwd.clone(),
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not look up the session: {error}"));
+                return None;
+            }
+        };
+        if !same_root(&session_root, &self.status.cwd) {
+            self.transcript.push_notice(format!(
+                "{id} is rooted at {session_root}; run `niki --root {session_root}` to open it"
+            ));
+            return None;
+        }
         match store.load(&id) {
             Ok(messages) => {
                 let returning = id.as_str().to_owned();
@@ -178,6 +193,8 @@ impl App {
         self.turn_start = None;
         self.scroll.reset();
         self.status.turn = TurnState::Idle;
+        self.queued.clear();
+        self.refresh_project_policy();
         self.restore_draft();
         self.warn_unfinished();
         self.restore_workspace(id);

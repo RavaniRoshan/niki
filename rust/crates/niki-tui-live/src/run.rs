@@ -427,9 +427,7 @@ impl SessionSupervisor {
         if !history.is_empty() {
             worker.load_history(history);
         }
-        if let Some(mode) = app.take_pending_mode() {
-            worker.set_mode(mode);
-        }
+        apply_pending_policy(&mut app, &worker);
         self.sessions.push(Supervised {
             app,
             worker,
@@ -498,9 +496,7 @@ impl SessionSupervisor {
                     if !history.is_empty() {
                         worker.load_history(history);
                     }
-                    if let Some(mode) = app.take_pending_mode() {
-                        worker.set_mode(mode);
-                    }
+                    apply_pending_policy(&mut app, &worker);
                     self.sessions.push(Supervised {
                         app,
                         worker,
@@ -520,10 +516,9 @@ impl SessionSupervisor {
             return false;
         };
         if let Command::LoadHistory(messages) = command {
-            self.sessions[self.active].worker.load_history(messages);
-            if let Some(mode) = self.sessions[self.active].app.take_pending_mode() {
-                self.sessions[self.active].worker.set_mode(mode);
-            }
+            let slot = &mut self.sessions[self.active];
+            slot.worker.load_history(messages);
+            apply_pending_policy(&mut slot.app, &slot.worker);
         }
         true
     }
@@ -813,10 +808,9 @@ impl SessionSupervisor {
                 Routed::None
             }
             Command::LoadHistory(messages) => {
-                self.sessions[index].worker.load_history(messages);
-                if let Some(mode) = self.sessions[index].app.take_pending_mode() {
-                    self.sessions[index].worker.set_mode(mode);
-                }
+                let slot = &mut self.sessions[index];
+                slot.worker.load_history(messages);
+                apply_pending_policy(&mut slot.app, &slot.worker);
                 Routed::None
             }
             Command::SwitchSession(id) => {
@@ -880,6 +874,16 @@ fn idle_wait(busy: bool, pending: bool, loading: bool, script: bool) -> Duration
         STATUS_SCRIPT_WAIT
     } else {
         IDLE_WAIT
+    }
+}
+
+/// Hand a restored mode or write restriction to a session's worker.
+fn apply_pending_policy(app: &mut App, worker: &WorkerHandle) {
+    if let Some(mode) = app.take_pending_mode() {
+        worker.set_mode(mode);
+    }
+    if let Some(writes) = app.take_pending_writes() {
+        worker.set_writes(writes);
     }
 }
 

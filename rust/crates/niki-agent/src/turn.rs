@@ -336,6 +336,12 @@ impl Agent {
         self.mode = mode;
     }
 
+    /// Narrow or widen the file-write axis mid-session, which policy
+    /// reconciliation does when a workspace restriction changes on resume.
+    pub fn set_writes(&mut self, writes: WriteAccess) {
+        self.writes = writes;
+    }
+
     /// Drop every "allow for this session" rule.
     ///
     /// `/clear` and a new session call this. The shell allow-list parsed from

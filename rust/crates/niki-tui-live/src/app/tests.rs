@@ -3081,7 +3081,11 @@ fn resume_reports_images_the_media_directory_lost() {
         .expect("append");
     std::fs::remove_dir_all(sessions.media_dir().expect("media")).expect("remove media");
 
-    let mut app = app();
+    let mut app = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: temp.path().to_path_buf(),
+    });
     app.attach_sessions(sessions);
     type_text(&mut app, &format!("/resume {}", session.as_str()));
     assert!(matches!(
@@ -5846,4 +5850,190 @@ fn an_explicit_run_mode_keeps_the_saved_pin_out_of_the_way() {
     ));
     assert_eq!(second.status.mode, Mode::Auto);
     assert_eq!(second.take_pending_mode(), None);
+}
+
+#[test]
+fn a_project_cap_tightened_while_disconnected_wins_on_resume_and_fork() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/yolo");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Yolo))
+    );
+    first.remember_workspace();
+
+    std::fs::create_dir_all(root.join(".niki")).expect("mkdir");
+    std::fs::write(root.join(".niki/permissions.toml"), "mode = \"manual\"\n")
+        .expect("write project permissions");
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    second.set_writes(WriteAccess::Ask);
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(
+        second.status.mode,
+        Mode::Manual,
+        "the tightened project cap must win over the saved yolo pin"
+    );
+    assert!(
+        second.transcript.rows().iter().any(|row| row
+            .text
+            .contains("policy caps the restored approval mode at manual")),
+        "the restored cap is reported"
+    );
+    type_text(&mut second, "/yolo");
+    assert_eq!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual)),
+        "elevation above the project cap is refused"
+    );
+    assert_eq!(second.status.mode, Mode::Manual);
+
+    let mut third = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    third.set_writes(WriteAccess::Ask);
+    third.attach_sessions(store(&temp));
+    type_text(&mut third, &format!("/fork {id}"));
+    assert!(
+        matches!(
+            press(&mut third, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ),
+        "the fork opens"
+    );
+    assert_eq!(
+        third.status.mode,
+        Mode::Manual,
+        "a fork in the same workspace keeps the tightened project cap"
+    );
+}
+
+#[test]
+fn a_project_read_only_file_tightened_while_disconnected_denies_writes_on_resume() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.set_writes(WriteAccess::Ask);
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+
+    std::fs::create_dir_all(root.join(".niki")).expect("mkdir");
+    std::fs::write(
+        root.join(".niki/permissions.toml"),
+        "mode = \"auto\"\nread_only = true\n",
+    )
+    .expect("write project permissions");
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.set_writes(WriteAccess::Ask);
+    second.attach_sessions(store(&temp));
+    assert_eq!(second.status.writes, WriteAccess::Ask);
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(
+        second.status.writes,
+        WriteAccess::Deny,
+        "the project read-only restriction applies to the resumed session"
+    );
+    assert!(
+        second
+            .transcript
+            .rows()
+            .iter()
+            .any(|row| row.text.contains("project policy is read-only")),
+        "the restriction is reported"
+    );
+    assert_eq!(second.take_pending_writes(), Some(WriteAccess::Deny));
+}
+
+#[test]
+fn resume_refuses_another_workspace_root_and_restoring_drops_stale_queue() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root_a = temp.path().join("a");
+    let root_b = temp.path().join("b");
+    std::fs::create_dir_all(&root_a).expect("a");
+    std::fs::create_dir_all(&root_b).expect("b");
+    let root_a = root_a.canonicalize().expect("canonical a");
+    let root_b = root_b.canonicalize().expect("canonical b");
+    let db = temp.path().join("sessions.db");
+    let other = {
+        let store = SessionStore::open(&db).expect("store");
+        store.create(&root_a).expect("other-root session")
+    };
+
+    let mut app = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: root_b.clone(),
+    });
+    app.attach_sessions(SessionStore::open(&db).expect("store"));
+    let mine = app.session_id().expect("session").to_owned();
+
+    // A failed turn in root B leaves queued text behind.
+    app.status.turn = TurnState::Working;
+    type_text(&mut app, "queued in b");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(app.queued().len(), 1);
+    app.status.turn = TurnState::Failed;
+
+    type_text(&mut app, &format!("/resume {}", other.as_str()));
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        None,
+        "a session rooted elsewhere is refused instead of reloading here"
+    );
+    assert_eq!(app.session_id(), Some(mine.as_str()));
+    assert!(
+        app.transcript
+            .rows()
+            .iter()
+            .any(|row| row.text.contains("rooted at") && row.text.contains("--root")),
+        "the refusal names the other root"
+    );
+
+    // Resuming a same-root session replaces the view and drops the queue.
+    let same = {
+        let store = app.sessions.as_ref().expect("store");
+        store.create(&root_b).expect("same-root session")
+    };
+    type_text(&mut app, &format!("/resume {}", same.as_str()));
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(app.session_id(), Some(same.as_str()));
+    assert!(
+        app.queued().is_empty(),
+        "stale queued intent from the previous view must not survive the restore"
+    );
 }

@@ -1336,6 +1336,14 @@ fn open_session(options: &Options, root: &Path) -> Result<Resumed> {
             root.display()
         )
     })?;
+    if !paths_match(&summary.cwd, root) {
+        bail!(
+            "saved session {} is rooted at {}; run `niki --root {}` to resume it",
+            summary.id,
+            summary.cwd,
+            summary.cwd
+        );
+    }
     let rows = store.load(&summary.id).context("read the saved session")?;
     let (history, report) = niki_agent::history::restore(&store, &summary.id, &rows);
     if report.missing_images > 0 {
@@ -1479,6 +1487,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     app.set_writes(writes);
     app.set_mode_cap(mode_cap);
     app.set_restore_mode_pin(!explicit_mode);
+    app.refresh_project_policy();
     app.set_execution(execution);
     app.set_branch(git_branch(&ctx.root));
     app.set_approver(true);
@@ -1587,6 +1596,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         system: Arc::clone(&compose),
         allow: allow.clone(),
         writes,
+        mode_cap,
         hooks: Arc::clone(&hooks),
         tools: Arc::clone(&mcp_tools),
         forced: forced_execution,
@@ -1902,6 +1912,7 @@ struct LiveBuildEnv {
     system: Arc<dyn Fn() -> String + Send + Sync>,
     allow: AllowList,
     writes: WriteAccess,
+    mode_cap: Option<Mode>,
     hooks: Arc<dyn HookRunner>,
     tools: Arc<Vec<ToolBridge>>,
     forced: Option<niki_exec::Profile>,
@@ -1986,6 +1997,8 @@ impl SessionFactory for LiveFactory {
         });
         app.set_allow_list(self.env.allow.clone());
         app.set_writes(self.env.writes);
+        app.set_mode_cap(self.env.mode_cap);
+        app.refresh_project_policy();
         app.set_execution(self.execution);
         app.set_branch(git_branch(&seed.cwd));
         app.set_approver(true);
@@ -2323,6 +2336,11 @@ fn build_provider(config: &Config, provider_name: &str) -> Result<Box<dyn Provid
                 .context("build the provider")?,
         )),
     }
+}
+
+fn paths_match(left: &str, right: &Path) -> bool {
+    let canon = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    canon(Path::new(left)) == canon(right)
 }
 
 fn workspace_root(options: &Options) -> Result<PathBuf> {

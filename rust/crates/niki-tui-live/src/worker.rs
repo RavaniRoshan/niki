@@ -18,7 +18,7 @@ use niki_agent::{
     Agent, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle, Compaction,
     ContextAudit, ContextReport, Message, Provider, RunOutcome, SessionUsage, Steering,
 };
-use niki_policy::Mode;
+use niki_policy::{Mode, WriteAccess};
 use niki_provider::Image;
 use niki_tools::{
     AskAnswer, AskError, AskRequest, Asker, CommandOutcome, Processes, Shell, Tool, ToolContext,
@@ -254,6 +254,7 @@ enum Request {
     },
     Model(String),
     Mode(Mode),
+    Writes(WriteAccess),
     Compact(usize),
     Recap,
     Context,
@@ -448,6 +449,7 @@ impl WorkerHandle {
             let mut archive = Archive::new();
             let mut providers = providers;
             let mut mode = mode;
+            let mut writes: Option<WriteAccess> = None;
             while let Ok(request) = request_rx.recv() {
                 match request {
                     Request::Stop => break,
@@ -455,6 +457,12 @@ impl WorkerHandle {
                         mode = next;
                         if let Some(agent) = agent.as_mut() {
                             agent.set_mode(next);
+                        }
+                    }
+                    Request::Writes(next) => {
+                        writes = Some(next);
+                        if let Some(agent) = agent.as_mut() {
+                            agent.set_writes(next);
                         }
                     }
                     Request::Rewind => {
@@ -510,7 +518,10 @@ impl WorkerHandle {
                                 approver: approver_for(&event_tx),
                                 cancel: thread_cancel.clone(),
                             }) {
-                                Ok(built) => {
+                                Ok(mut built) => {
+                                    if let Some(writes) = writes {
+                                        built.set_writes(writes);
+                                    }
                                     agent = Some(
                                         built
                                             .with_history(history.clone())
@@ -714,6 +725,11 @@ impl WorkerHandle {
     /// Tell the running agent the approval mode changed.
     pub fn set_mode(&self, mode: Mode) -> bool {
         self.requests.send(Request::Mode(mode)).is_ok()
+    }
+
+    /// Tell the running agent the policy's write access changed.
+    pub fn set_writes(&self, writes: WriteAccess) -> bool {
+        self.requests.send(Request::Writes(writes)).is_ok()
     }
 
     /// Ask the agent to summarise the turns older than `keep_last`.

@@ -14,7 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
 use niki_agent::{Agent, AgentConfig, AgentEvent, AllowList};
-use niki_policy::Mode;
+use niki_policy::{Mode, WriteAccess};
 use niki_provider::{ChatRequest, Provider, ProviderError, Role, StopReason, StreamEvent, Usage};
 use niki_tools::{AskAnswer, AskError, ToolContext};
 use niki_tui_live::{
@@ -2796,4 +2796,94 @@ fn a_snapshot_side_view_warns_about_what_the_rebuild_lost() {
         "an unrelated session's rows stay out"
     );
     let _ = id;
+}
+
+#[test]
+fn narrowing_write_access_reaches_a_live_worker_agent_before_the_next_turn() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        tool_turn(
+            "call-1",
+            "write_file",
+            r#"{"path":"one.txt","content":"first"}"#,
+        ),
+        text_turn("first done"),
+        tool_turn(
+            "call-2",
+            "write_file",
+            r#"{"path":"two.txt","content":"second"}"#,
+        ),
+        text_turn("second done"),
+    ])));
+    let build_turns = Arc::clone(&turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut worker = WorkerHandle::spawn_with("mock:mock-model", Mode::Auto, move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_turns),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut app = app_in(workspace.path(), Mode::Auto);
+
+    send(&mut app, &mut worker, "write one");
+    pump(&mut app, &mut worker);
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("one.txt")).expect("first write"),
+        "first"
+    );
+
+    assert!(worker.set_writes(WriteAccess::Deny));
+    send(&mut app, &mut worker, "write two");
+    pump(&mut app, &mut worker);
+    assert!(
+        !workspace.path().join("two.txt").exists(),
+        "the narrowed write access must reach the already-built agent"
+    );
+    assert!(
+        rows_text(&app).contains("read-only"),
+        "the refusal is visible: {}",
+        rows_text(&app)
+    );
+}
+
+#[test]
+fn write_access_set_before_the_first_build_applies_to_the_built_agent() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        tool_turn(
+            "call-1",
+            "write_file",
+            r#"{"path":"blocked.txt","content":"nope"}"#,
+        ),
+        text_turn("done"),
+    ])));
+    let build_turns = Arc::clone(&turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut worker = WorkerHandle::spawn_with("mock:mock-model", Mode::Auto, move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_turns),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    assert!(worker.set_writes(WriteAccess::Deny));
+    let mut app = app_in(workspace.path(), Mode::Auto);
+    send(&mut app, &mut worker, "write");
+    pump(&mut app, &mut worker);
+    assert!(!workspace.path().join("blocked.txt").exists());
 }

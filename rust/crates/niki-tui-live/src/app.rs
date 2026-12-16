@@ -789,11 +789,22 @@ pub struct App {
     /// The mode policy caps this session at, when a configured or project
     /// restriction sets one.
     mode_cap: Option<Mode>,
+    /// The cap configuration set, before the project file is applied.
+    host_mode_cap: Option<Mode>,
+    /// The cap the workspace's `.niki/permissions.toml` set most recently.
+    project_mode_cap: Option<Mode>,
+    /// Whether that project file asked for a read-only session.
+    project_read_only: bool,
+    /// Write access the host granted before the project file is applied.
+    base_writes: WriteAccess,
     /// Whether a restored session's pinned mode applies; off when the person
     /// named a mode explicitly for this run.
     restore_mode_pin: bool,
     /// A mode restored for the next turn, handed to the worker after a switch.
     pending_mode: Option<Mode>,
+    /// Write access changed by a policy refresh, handed to the worker after a
+    /// switch or resume.
+    pending_writes: Option<WriteAccess>,
     /// A splitter the pointer or F2 is resizing, with the sizes it started
     /// from so Esc can put them back. Transient UI state: never saved.
     resize_capture: Option<ResizeCapture>,
@@ -973,8 +984,13 @@ impl App {
             workspace_memory: BTreeMap::new(),
             pinned_mode: None,
             mode_cap: None,
+            host_mode_cap: None,
+            project_mode_cap: None,
+            project_read_only: false,
+            base_writes: WriteAccess::default(),
             restore_mode_pin: true,
             pending_mode: None,
+            pending_writes: None,
             resize_capture: None,
             file_search: false,
             rail_filtering: false,
@@ -1018,7 +1034,81 @@ impl App {
     /// Cap this session's approval mode; a user change can narrow it, never
     /// elevate it above the cap.
     pub fn set_mode_cap(&mut self, cap: Option<Mode>) {
-        self.mode_cap = cap;
+        self.host_mode_cap = cap;
+        self.recompute_mode_cap();
+    }
+
+    /// Recombine the configured and project caps; the stricter one wins.
+    fn recompute_mode_cap(&mut self) {
+        self.mode_cap = match (self.host_mode_cap, self.project_mode_cap) {
+            (Some(left), Some(right)) => Some(niki_policy::strictest(left, right)),
+            (Some(cap), None) | (None, Some(cap)) => Some(cap),
+            (None, None) => None,
+        };
+    }
+
+    /// Re-read the workspace's project permissions and apply any restriction.
+    ///
+    /// Called when a session is resumed, forked or restored into another view,
+    /// so a cap tightened while disconnected still wins over the session pin.
+    /// A malformed file is reported and keeps the session on Manual, the safe
+    /// side. Writes changed here are handed to the worker by the host through
+    /// [`Self::take_pending_writes`].
+    pub fn refresh_project_policy(&mut self) {
+        let (mode, read_only, warning) = match niki_config::load_project_permissions(Path::new(
+            &self.status.cwd,
+        )) {
+            Ok(Some(project)) => (project.mode.map(permission_mode), project.read_only, None),
+            Ok(None) => (None, false, None),
+            Err(error) => (
+                Some(Mode::Manual),
+                false,
+                Some(format!(
+                    "ignoring malformed project permissions: {error}; keeping manual for this session"
+                )),
+            ),
+        };
+        if let Some(warning) = warning {
+            self.transcript.push_notice(format!("warning: {warning}"));
+        }
+        self.project_mode_cap = mode;
+        self.project_read_only = read_only;
+        self.recompute_mode_cap();
+        if let Some(cap) = self.mode_cap {
+            let effective = niki_policy::strictest(self.status.mode, cap);
+            if effective != self.status.mode {
+                self.status.mode = effective;
+                self.pending_mode = Some(effective);
+                self.transcript.push_notice(format!(
+                    "policy caps the approval mode at {}",
+                    effective.label()
+                ));
+            }
+            if let Some(pin) = self.pinned_mode {
+                self.pinned_mode = Some(niki_policy::strictest(pin, cap));
+            }
+        }
+        let writes = self.effective_writes();
+        if writes != self.status.writes {
+            self.status.writes = writes;
+            self.pending_writes = Some(writes);
+            if writes.is_denied() {
+                self.transcript
+                    .push_notice("project policy is read-only; file tools refuse writes");
+            } else {
+                self.transcript
+                    .push_notice("policy allows workspace writes again");
+            }
+        }
+    }
+
+    /// Write access after the host grant and the project restriction combine.
+    fn effective_writes(&self) -> WriteAccess {
+        if self.base_writes.is_denied() || self.project_read_only {
+            WriteAccess::Deny
+        } else {
+            WriteAccess::Ask
+        }
     }
 
     /// Whether a resumed session restores the mode the person pinned in it.
@@ -1030,6 +1120,12 @@ impl App {
     /// it to that session's worker.
     pub fn take_pending_mode(&mut self) -> Option<Mode> {
         self.pending_mode.take()
+    }
+
+    /// Take write access changed by a policy refresh, so the host can apply it
+    /// to that session's worker.
+    pub fn take_pending_writes(&mut self) -> Option<WriteAccess> {
+        self.pending_writes.take()
     }
 
     /// Narrow `mode` to this session's cap, when one is set.
@@ -1116,7 +1212,8 @@ impl App {
     ///
     /// The status line names it, so the person can see the switch is on.
     pub fn set_writes(&mut self, writes: WriteAccess) {
-        self.status.writes = writes;
+        self.base_writes = writes;
+        self.status.writes = self.effective_writes();
     }
 
     /// Say which boundary shell commands run inside, for `/status` and the
@@ -4507,6 +4604,14 @@ fn context_label(inspector: Inspector, action: Action) -> &'static str {
             Action::Back,
         ) => "back to the conversation",
         _ => action.as_str(),
+    }
+}
+
+fn permission_mode(mode: niki_config::PermissionMode) -> Mode {
+    match mode {
+        niki_config::PermissionMode::Manual => Mode::Manual,
+        niki_config::PermissionMode::Auto => Mode::Auto,
+        niki_config::PermissionMode::Yolo => Mode::Yolo,
     }
 }
 
