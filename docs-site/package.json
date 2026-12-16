@@ -4,6 +4,7 @@
   "private": true,
   "description": "Documentation site for Niki Agent",
   "type": "module",
+  "packageManager": "npm@11.19.0",
   "scripts": {
     "dev": "vitepress dev . --port 5173",
     "build": "vitepress build .",

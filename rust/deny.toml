@@ -4,6 +4,17 @@
 # and `advisories` reports RustSec entries without blocking a merge, so a new
 # advisory against a dependency is seen the day it is published and fixed in
 # its own pull request.
+#
+# The scheduled `Dependency review` workflow runs the same advisory check on
+# Mondays even in weeks without commits, and fails closed: an advisory
+# database it could not fetch is a failed run, never a silent pass.
+#
+# Dispositions: every advisory that touches a shipped release gets a row in
+# the release cycle's advisory-disposition table (owner, review date, and
+# either the fixing update or a time-limited exception naming why the
+# vulnerable version is accepted). The table lives with the release
+# engineering notes; an unresolved advisory blocks the release that would
+# carry it unless its exception is still inside its time limit.
 
 [graph]
 all-features = false

@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: cb9dfb5898faa2902ee0fb89a3a65d397782d0acb958878a9ad3273830aa07f0
+  source-sha256: 79759b132b878cdc9a442ab4770c63720d5814ac7e0a7ea3fc1b0a337aac099e
 -->
 # Changelog
 
@@ -98,6 +98,18 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Changed
 
+- Dependencies are reviewed on a schedule, not only in pull requests.
+  Dependabot now watches the Rust workspace weekly (grouped compatible
+  updates, `dependencies` label) beside the npm ecosystems, and a new
+  `Dependency review` workflow re-runs the `cargo deny` advisory check every
+  Monday morning: a fetch failure or a found advisory fails the run
+  (`db-unreachable-or-advisories-found` in the summary), so a green scheduled
+  run always means the check passed against a fetched database. A note in
+  `rust/deny.toml` records the disposition process — every advisory row gets
+  an owner and a review date, is fixed or granted a time-limited exception,
+  and an unresolved advisory blocks a release. Both sites record their
+  expected package manager (`packageManager`) so a checkout uses the same
+  toolchain the gates do.
 - The release signal matches the shipped platforms. The CI `platforms` job
   (macOS and Windows clippy + tests) is required in the aggregate instead of
   advisory, every released archive now proves one real headless turn from the

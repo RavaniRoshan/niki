@@ -15,3 +15,19 @@ updates:
         patterns: ["*"]
         update-types:
           - "major"
+
+  - package-ecosystem: "cargo"
+    directory: "/rust"
+    schedule:
+      interval: "weekly"
+    # Routine compatible updates travel together and run the locked tests
+    # through CI like any change; a major upgrade lands alone so its review
+    # is not hidden inside a batch, and nothing is bump-merged unread.
+    groups:
+      compatible:
+        applies-to: version-updates
+        update-types:
+          - "patch"
+          - "minor"
+    labels:
+      - "dependencies"
