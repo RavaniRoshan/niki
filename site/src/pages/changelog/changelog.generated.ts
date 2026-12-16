@@ -45,6 +45,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Changed",
         "items": [
+          "The release signal matches the shipped platforms. The CI `platforms` job (macOS and Windows clippy + tests) is required in the aggregate instead of advisory, every released archive now proves one real headless turn from the installed binary (Windows and macOS x86_64 included, start-up-only before), and CI plus the release `verify` job check the declared minimum toolchain (1.89, read from `rust/Cargo.toml`) against the lockfile beside stable. Workflow helper tests pin the required behavior and the publish job's fail-on-failed-platform.",
           "Permissions have one tested meaning across entry points. A capability matrix in the policy crate states, per action class (reads, edits, commands, network, integrations, questions), what each approval mode and `--read-only` grant; the turn loop derives both tool discovery and the invocation gate from it, so a tool the policy refuses (`--read-only`'s file mutators) is not advertised to the model and cannot run. The full-screen status card shows the row, and `niki -n --output-format json` reports a `capabilities` object; restrictions survive model switches, forks and resume because every rebuild re-applies the same session parts."
         ]
       },

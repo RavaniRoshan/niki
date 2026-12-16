@@ -164,8 +164,9 @@ cargo run -q -p niki-smoke -- --niki rust/target/release/niki
 
 `ci.yml` runs the Rust gate and `cargo deny` (licences, bans and sources
 block; RustSec advisories are reported without blocking) and exposes the
-aggregate **✅ CI Success**. An advisory `platforms` job runs clippy and the
-tests on macOS and Windows; it joins the gate once both run green.
+aggregate **✅ CI Success**. A required `platforms` job runs clippy, the tests
+and the declared-minimum-toolchain check on macOS and Windows, and joins the
+aggregate.
 `site.yml` and `docs-site.yml` typecheck, brand-check, and build each site.
 `helper-tests.yml` tests `.github/scripts`. PR hygiene jobs enforce the branch
 name (`<user>/<scope>/<short-description>`), the Conventional Commit title and

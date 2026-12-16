@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e7bcd3cc522a37bb7e1790445874ed60254d5ec642bb7e36801cfe6f72a3d72e
+  source-sha256: cb9dfb5898faa2902ee0fb89a3a65d397782d0acb958878a9ad3273830aa07f0
 -->
 # Changelog
 
@@ -97,6 +97,15 @@ The product is a single Rust binary, distributed as one archive per platform.
   per long turn.
 
 ### Changed
+
+- The release signal matches the shipped platforms. The CI `platforms` job
+  (macOS and Windows clippy + tests) is required in the aggregate instead of
+  advisory, every released archive now proves one real headless turn from the
+  installed binary (Windows and macOS x86_64 included, start-up-only before),
+  and CI plus the release `verify` job check the declared minimum toolchain
+  (1.89, read from `rust/Cargo.toml`) against the lockfile beside stable.
+  Workflow helper tests pin the required behavior and the publish job's
+  fail-on-failed-platform.
 
 - Permissions have one tested meaning across entry points. A capability
   matrix in the policy crate states, per action class (reads, edits,

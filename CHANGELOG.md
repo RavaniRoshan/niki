@@ -93,6 +93,15 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Changed
 
+- The release signal matches the shipped platforms. The CI `platforms` job
+  (macOS and Windows clippy + tests) is required in the aggregate instead of
+  advisory, every released archive now proves one real headless turn from the
+  installed binary (Windows and macOS x86_64 included, start-up-only before),
+  and CI plus the release `verify` job check the declared minimum toolchain
+  (1.89, read from `rust/Cargo.toml`) against the lockfile beside stable.
+  Workflow helper tests pin the required behavior and the publish job's
+  fail-on-failed-platform.
+
 - Permissions have one tested meaning across entry points. A capability
   matrix in the policy crate states, per action class (reads, edits,
   commands, network, integrations, questions), what each approval mode and
