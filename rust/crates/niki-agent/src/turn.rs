@@ -692,7 +692,15 @@ impl Agent {
                     continue;
                 }
                 // A failed turn is announced like a finished one, with
-                // `error` as the reason.
+                // `error` as the reason. When tools already ran, the model
+                // never acknowledged their results: say so before failing.
+                if tool_calls > 0 {
+                    on_event(&AgentEvent::UnknownDelivery {
+                        steps,
+                        tool_calls,
+                        reason: source.to_string(),
+                    });
+                }
                 self.fire_turn_end("error", steps, tool_calls, &last_text);
                 return Err(AgentError::Provider {
                     provider: self.provider.name().to_owned(),

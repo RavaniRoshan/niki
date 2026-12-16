@@ -65,7 +65,7 @@ pub use context::{
     Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, estimate_tokens,
 };
 pub use error::AgentError;
-pub use event::{AgentEvent, BlockedAction, RunOutcome};
+pub use event::{AgentEvent, BlockedAction, RunOutcome, unknown_delivery_message};
 pub use history::ReplayReport;
 pub use niki_policy::{
     ActionClass, AllowList, Capability, Decision, Mode, WriteAccess, capability_for,

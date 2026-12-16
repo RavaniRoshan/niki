@@ -200,6 +200,121 @@ fn one_prompt_writes_a_file_through_the_turn_loop() {
     assert!(requests[1].contains("hello.txt"), "{}", requests[1]);
 }
 
+/// Serve a tool-call turn, then cut every later response short after its
+/// headers, so the follow-up request never receives a model answer.
+fn serve_dropped_ack() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let body = read_request(&mut stream);
+        recorded.lock().expect("lock").push(body);
+        let response = tool_call_turn();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        drop(stream);
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let body = read_request(&mut stream);
+            recorded.lock().expect("lock").push(body);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 512\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    (format!("http://{address}"), seen)
+}
+
+#[test]
+fn headless_reports_unknown_delivery_after_a_local_effect_without_replay() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, seen) = serve_dropped_ack();
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "create hello.txt",
+            "--mode",
+            "auto",
+            "--output-format",
+            "jsonl",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a lost provider answer is not a successful turn\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown delivery") && stderr.contains("nothing was replayed"),
+        "stderr: {stderr}"
+    );
+    let values = jsonl_objects(&stdout);
+    let unknown: Vec<&Value> = values
+        .iter()
+        .filter(|value| value["type"] == "unknown_delivery")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{stdout}");
+    assert_eq!(unknown[0]["tool_calls"], 1);
+    assert_eq!(unknown[0]["steps"], 2);
+    assert_eq!(unknown[0]["replayed"], false);
+    let calls = values
+        .iter()
+        .filter(|value| value["type"] == "tool_call")
+        .count();
+    assert_eq!(calls, 1, "the local effect is requested once: {stdout}");
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("hello.txt")).expect("file"),
+        "hello from rust"
+    );
+    let requests = seen.lock().expect("lock");
+    assert_eq!(requests.len(), 2, "no follow-up replay of the tool effect");
+    assert!(requests[1].contains("\"role\":\"tool\""), "{}", requests[1]);
+
+    let store =
+        niki_session::SessionStore::open(home.path().join("sessions.db")).expect("session store");
+    let sessions = store.list_active().expect("sessions");
+    let events = store.events(&sessions[0].id).expect("events");
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert!(kinds.contains(&"delivery_unknown"), "{kinds:?}");
+    let end = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "turn_end")
+        .expect("turn_end");
+    assert!(
+        end.payload.contains("\"delivery\":\"unknown\""),
+        "{}",
+        end.payload
+    );
+    assert!(end.payload.contains("\"tool_calls\":1"), "{}", end.payload);
+}
+
 #[test]
 fn discovered_skills_reach_the_request_system_prompt() {
     let workspace = tempfile::tempdir().expect("workspace");

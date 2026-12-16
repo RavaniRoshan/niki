@@ -656,6 +656,8 @@ pub struct App {
     journal_pending: Vec<String>,
     /// Whether the journal write failure has already been reported this turn.
     journal_warned: bool,
+    /// Steps and tool calls reported by an unknown-delivery event in this turn.
+    delivery_unknown: Option<(u32, usize)>,
     /// Files a successful tool call wrote or edited during the turn in flight,
     /// so the closing line counts each one once.
     turn_files: BTreeSet<String>,
@@ -928,6 +930,7 @@ impl App {
             journal_calls: 0,
             journal_pending: Vec::new(),
             journal_warned: false,
+            delivery_unknown: None,
             turn_files: BTreeSet::new(),
             pending_file: None,
             session_file: None,
@@ -3367,6 +3370,21 @@ impl App {
             AgentEvent::StepLimit { steps } => self
                 .transcript
                 .push_notice(format!("stopped after {steps} model turns")),
+            AgentEvent::UnknownDelivery {
+                steps,
+                tool_calls,
+                reason,
+            } => {
+                self.delivery_unknown = Some((steps, tool_calls));
+                let payload = serde_json::json!({
+                    "steps": steps,
+                    "tool_calls": tool_calls,
+                    "reason": reason,
+                });
+                self.journal_event("delivery_unknown", None, None, payload);
+                self.transcript
+                    .push_notice(niki_agent::unknown_delivery_message(tool_calls, &reason));
+            }
             AgentEvent::Cancelled => {
                 self.journal_cancelled_calls();
                 self.transcript.end_stream();
@@ -3987,6 +4005,7 @@ impl App {
         self.journal_calls = 0;
         self.journal_pending.clear();
         self.journal_warned = false;
+        self.delivery_unknown = None;
         let payload = serde_json::json!({
             "prompt": niki_session::bounded_text(prompt),
             "images": images,
@@ -4025,8 +4044,29 @@ impl App {
             Ok(outcome) => outcome.stop.kind().label(),
             Err(_) => "error",
         };
-        let steps = result.as_ref().ok().map_or(0, |outcome| outcome.steps);
-        let tool_calls = result.as_ref().ok().map_or(0, |outcome| outcome.tool_calls);
+        let unknown = result.is_err().then_some(self.delivery_unknown).flatten();
+        let steps = result
+            .as_ref()
+            .ok()
+            .map_or(unknown.map_or(0, |(steps, _)| steps), |outcome| {
+                outcome.steps
+            });
+        let tool_calls = result
+            .as_ref()
+            .ok()
+            .map_or(unknown.map_or(0, |(_, calls)| calls), |outcome| {
+                outcome.tool_calls
+            });
+        if let Some((_, calls)) = unknown {
+            let payload = serde_json::json!({
+                "reason": "unknown_delivery",
+                "steps": steps,
+                "tool_calls": calls,
+                "delivery": "unknown",
+            });
+            self.journal_event("turn_end", None, None, payload);
+            return;
+        }
         let payload = serde_json::json!({
             "reason": reason,
             "steps": steps,
@@ -4056,9 +4096,24 @@ impl App {
                 _ => None,
             }
         };
+        let unknown = if names.is_none() {
+            match (&self.sessions, &self.session) {
+                (Some(store), Some(session)) => {
+                    store.unknown_delivery_tool_calls(session).ok().flatten()
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         if let Some(names) = names {
             self.transcript.push_notice(format!(
                 "the previous turn stopped during {names}; its outcome is unknown, so nothing was replayed"
+            ));
+        } else if let Some(calls) = unknown {
+            self.transcript.push_notice(format!(
+                "unknown delivery: the previous turn ran {calls} tool call(s) before the provider failed; \
+                 their effects were kept and nothing was replayed"
             ));
         }
     }

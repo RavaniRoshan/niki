@@ -155,12 +155,16 @@ struct Pump {
     parse: Parser,
     pending: std::collections::VecDeque<StreamEvent>,
     done: bool,
+    /// Whether the parser produced a finish reason before the socket closed.
+    finished: bool,
 }
 
 /// Read `response` as SSE, mapping each complete frame with `parse`.
 ///
-/// A frame whose payload is `[DONE]` ends the stream, as does a
-/// [`StreamEvent::Done`].
+/// A frame whose payload is `[DONE]` ends the stream cleanly, and a
+/// [`StreamEvent::Done`] marks a finish reason. A body that ends without
+/// either is a truncated response, not a completed turn, so it ends with
+/// [`ProviderError::Stream`].
 pub(crate) fn stream_events<P>(
     provider: impl Into<String>,
     response: Response,
@@ -180,6 +184,7 @@ where
         parse: Box::new(parse),
         pending: std::collections::VecDeque::new(),
         done: false,
+        finished: false,
     };
     Box::pin(futures_util::stream::unfold(
         Some(pump),
@@ -204,6 +209,12 @@ where
                         Ok(parsed) => {
                             if parsed.is_empty() {
                                 continue;
+                            }
+                            if parsed
+                                .iter()
+                                .any(|event| matches!(event, StreamEvent::Done(_)))
+                            {
+                                pump.finished = true;
                             }
                             pump.pending.extend(parsed);
                             // Emit before touching the socket again.
@@ -232,7 +243,18 @@ where
                     }
                     None => {
                         pump.done = true;
-                        return None;
+                        if pump.finished {
+                            return None;
+                        }
+                        return Some((
+                            Err(ProviderError::Stream {
+                                provider: pump.provider.clone(),
+                                message: "the response stream ended before the model finished"
+                                    .to_owned(),
+                                retryable: true,
+                            }),
+                            Some(pump),
+                        ));
                     }
                 }
             }

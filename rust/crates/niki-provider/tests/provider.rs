@@ -238,6 +238,53 @@ async fn openai_streams_text_then_done() {
 }
 
 #[tokio::test]
+async fn openai_a_stream_that_closes_without_a_finish_is_an_error() {
+    let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    let server = MockServer::start(vec![MockResponse::sse(body)]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", fast_retry(1)).expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+
+    assert_eq!(
+        events[0].as_ref().expect("first event"),
+        &StreamEvent::TextDelta("partial".to_owned())
+    );
+    assert!(
+        matches!(
+            events[1],
+            Err(ProviderError::Stream {
+                retryable: true,
+                ..
+            })
+        ),
+        "a stream that ends before the model finished must fail, got {:?}",
+        events[1]
+    );
+    assert_eq!(events.len(), 2);
+}
+
+#[tokio::test]
+async fn openai_an_empty_response_is_an_error_not_a_finished_turn() {
+    let server = MockServer::start(vec![MockResponse::sse("")]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", fast_retry(1)).expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        matches!(
+            events[0],
+            Err(ProviderError::Stream {
+                retryable: true,
+                ..
+            })
+        ),
+        "an empty response body is not a completed turn, got {:?}",
+        events[0]
+    );
+}
+
+#[tokio::test]
 async fn usage_repeated_across_frames_is_reported_once() {
     // Groq's shape: the finish chunk carries the request's totals (and a copy
     // under `x_groq`), and the `include_usage` chunk repeats them.

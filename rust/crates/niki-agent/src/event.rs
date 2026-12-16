@@ -42,6 +42,31 @@ pub enum AgentEvent {
     },
     /// The cancel handle was raised; the transcript is kept.
     Cancelled,
+    /// A provider failure or truncated response interrupted the turn after at
+    /// least one tool call had already run locally. The result may never have
+    /// reached the model, so delivery is unknown; nothing is replayed.
+    UnknownDelivery {
+        /// Model turns taken before the failure.
+        steps: u32,
+        /// Tool calls that already ran and may have changed local state.
+        tool_calls: usize,
+        /// Why the provider response is unaccounted for.
+        reason: String,
+    },
+}
+
+/// One wording for an unknown delivery, shared by every interface.
+#[must_use]
+pub fn unknown_delivery_message(tool_calls: usize, reason: &str) -> String {
+    let calls = if tool_calls == 1 {
+        "1 tool call".to_owned()
+    } else {
+        format!("{tool_calls} tool calls")
+    };
+    format!(
+        "unknown delivery: {calls} already ran locally, but the provider response \
+         was not received ({reason}); their effects are kept and nothing was replayed"
+    )
 }
 
 /// A gated action refused because no approver could collect consent.

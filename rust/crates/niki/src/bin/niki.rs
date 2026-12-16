@@ -987,10 +987,34 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         }
         let mut journal_calls = 0u32;
         let mut journal_pending: Vec<String> = Vec::new();
+        let mut unknown_delivery: Option<(u32, usize)> = None;
         let result = agent
             .run_with_images(prompt, images, &mut |event| {
                 match event {
                     AgentEvent::Text(delta) if json => buffered.push_str(delta),
+                    AgentEvent::UnknownDelivery {
+                        steps,
+                        tool_calls,
+                        reason,
+                    } => {
+                        unknown_delivery = Some((*steps, *tool_calls));
+                        if let (Some(store), Some(session)) = (&store, &session) {
+                            journal(
+                                store,
+                                session,
+                                journal_turn,
+                                "delivery_unknown",
+                                None,
+                                None,
+                                json!({
+                                    "steps": steps,
+                                    "tool_calls": tool_calls,
+                                    "reason": reason,
+                                }),
+                                &mut journal_warned,
+                            );
+                        }
+                    }
                     AgentEvent::ToolStart { name, arguments } => {
                         journal_calls += 1;
                         let call_id = format!("{journal_turn}.{journal_calls}");
@@ -1121,21 +1145,39 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                 Ok(_) => "end_turn",
                 Err(_) => "error",
             };
-            let steps = result.as_ref().map(|outcome| outcome.steps).unwrap_or(0);
-            let tool_calls = result
-                .as_ref()
-                .map(|outcome| outcome.tool_calls)
-                .unwrap_or(0);
-            journal(
-                store,
-                session,
-                journal_turn,
-                "turn_end",
-                None,
-                None,
-                json!({"reason": reason, "steps": steps, "tool_calls": tool_calls}),
-                &mut journal_warned,
-            );
+            if let Some((steps, tool_calls)) = unknown_delivery {
+                journal(
+                    store,
+                    session,
+                    journal_turn,
+                    "turn_end",
+                    None,
+                    None,
+                    json!({
+                        "reason": "unknown_delivery",
+                        "steps": steps,
+                        "tool_calls": tool_calls,
+                        "delivery": "unknown",
+                    }),
+                    &mut journal_warned,
+                );
+            } else {
+                let steps = result.as_ref().map(|outcome| outcome.steps).unwrap_or(0);
+                let tool_calls = result
+                    .as_ref()
+                    .map(|outcome| outcome.tool_calls)
+                    .unwrap_or(0);
+                journal(
+                    store,
+                    session,
+                    journal_turn,
+                    "turn_end",
+                    None,
+                    None,
+                    json!({"reason": reason, "steps": steps, "tool_calls": tool_calls}),
+                    &mut journal_warned,
+                );
+            }
         }
 
         let outcome = match result {
@@ -2701,6 +2743,15 @@ fn report(event: &AgentEvent, quiet: bool, out: &mut impl Write) {
             let _ = out.flush();
             eprintln!("niki: {}", sanitize_terminal(text));
         }
+        AgentEvent::UnknownDelivery {
+            tool_calls, reason, ..
+        } => {
+            let _ = out.flush();
+            eprintln!(
+                "niki: {}",
+                sanitize_terminal(&niki_agent::unknown_delivery_message(*tool_calls, reason))
+            );
+        }
         AgentEvent::Cancelled if !quiet => {
             eprintln!("niki: cancelled");
         }
@@ -2822,6 +2873,22 @@ impl JsonlStream {
                 );
             }
             AgentEvent::Mutation(_) => {}
+            AgentEvent::UnknownDelivery {
+                steps,
+                tool_calls,
+                reason,
+            } => {
+                self.write(
+                    out,
+                    json!({
+                        "type": "unknown_delivery",
+                        "steps": steps,
+                        "tool_calls": tool_calls,
+                        "reason": reason,
+                        "replayed": false,
+                    }),
+                );
+            }
             AgentEvent::Notice(_) | AgentEvent::StepLimit { .. } | AgentEvent::Cancelled => {}
         }
     }

@@ -4670,6 +4670,100 @@ fn a_turn_end_reports_why_it_stopped() {
 }
 
 #[test]
+fn unknown_delivery_is_noticed_and_journaled_with_the_effect_count() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut app = app();
+    app.attach_sessions(store(&temp));
+    let session = app.session.as_ref().expect("session").clone();
+    type_text(&mut app, "write it");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::Submit(_))
+    ));
+    app.apply(tool_start(
+        "write_file",
+        r#"{"path":"a.txt","content":"x"}"#,
+    ));
+    app.apply(tool_end("write_file", "wrote a.txt", false));
+    app.apply(AgentEvent::UnknownDelivery {
+        steps: 2,
+        tool_calls: 1,
+        reason: "connection reset by peer".to_owned(),
+    });
+    assert_eq!(app.finish(Err("provider connection lost".to_owned())), None);
+
+    let rows = app.transcript.rows();
+    assert!(
+        rows.iter().any(|row| {
+            row.text.contains("unknown delivery")
+                && row.text.contains("1 tool call")
+                && row.text.contains("nothing was replayed")
+        }),
+        "{rows:?}"
+    );
+    let store = app.sessions.as_ref().expect("store");
+    let events = store.events(&session).expect("events");
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert!(kinds.contains(&"delivery_unknown"), "{kinds:?}");
+    let end = events.last().expect("an end");
+    assert_eq!(end.kind, "turn_end");
+    assert!(
+        end.payload.contains("\"delivery\":\"unknown\""),
+        "{}",
+        end.payload
+    );
+    assert!(end.payload.contains("\"tool_calls\":1"), "{}", end.payload);
+    assert!(end.payload.contains("\"steps\":2"), "{}", end.payload);
+}
+
+#[test]
+fn resuming_after_unknown_delivery_reports_effects_kept_and_not_replayed() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut original = app();
+    original.attach_sessions(store(&temp));
+    let session = original.session.as_ref().expect("session").clone();
+    type_text(&mut original, "write it");
+    assert!(matches!(
+        press(&mut original, KeyCode::Enter),
+        Some(Command::Submit(_))
+    ));
+    original.apply(tool_start(
+        "write_file",
+        r#"{"path":"a.txt","content":"x"}"#,
+    ));
+    original.apply(tool_end("write_file", "wrote a.txt", false));
+    original.apply(AgentEvent::UnknownDelivery {
+        steps: 2,
+        tool_calls: 1,
+        reason: "connection reset by peer".to_owned(),
+    });
+    assert_eq!(
+        original.finish(Err("provider connection lost".to_owned())),
+        None
+    );
+    drop(original);
+
+    let mut resumed = app();
+    resumed.attach_sessions(
+        SessionStore::open(temp.path().join("sessions.db")).expect("reopen store"),
+    );
+    type_text(&mut resumed, &format!("/resume {}", session.as_str()));
+    assert!(matches!(
+        press(&mut resumed, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    let rows = resumed.transcript.rows();
+    assert!(
+        rows.iter().any(|row| {
+            row.text.contains("unknown delivery")
+                && row.text.contains("previous turn ran 1 tool call")
+                && row.text.contains("nothing was replayed")
+        }),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn a_finished_shell_line_does_not_fabricate_a_call() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut app = app();

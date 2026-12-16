@@ -494,6 +494,97 @@ fn external_registry(
     (registry, runs)
 }
 
+#[derive(Clone)]
+struct EffectThenDrop {
+    requests: Arc<Mutex<usize>>,
+}
+
+impl Provider for EffectThenDrop {
+    fn name(&self) -> &str {
+        "scripted"
+    }
+
+    fn stream(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        let mut count = self.requests.lock().expect("lock");
+        *count += 1;
+        let events: Vec<Result<StreamEvent, ProviderError>> = if *count == 1 {
+            tool_turn("call-1", "mcp__fixture__effect", "{}")
+                .into_iter()
+                .map(Ok)
+                .collect()
+        } else {
+            vec![Err(ProviderError::Transport {
+                provider: "scripted".to_owned(),
+                detail: "connection reset by peer".to_owned(),
+            })]
+        };
+        futures_util::stream::iter(events).boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_provider_failure_after_a_tool_effect_surfaces_unknown_delivery_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (registry, runs) = external_registry("mcp__fixture__effect", false);
+    let provider = EffectThenDrop {
+        requests: Arc::new(Mutex::new(0)),
+    };
+    let observed = provider.clone();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config(),
+    )
+    .with_registry(registry);
+
+    let mut events = Vec::new();
+    let error = agent
+        .run("do the local effect", &mut |event| {
+            events.push(event.clone())
+        })
+        .await
+        .expect_err("the provider failed after the effect");
+
+    assert!(error.to_string().contains("connection reset"), "{error}");
+    assert_eq!(
+        runs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the local effect runs once"
+    );
+    assert_eq!(
+        *observed.requests.lock().expect("lock"),
+        2,
+        "only the follow-up model request is sent; nothing is replayed"
+    );
+    let tool_starts = events
+        .iter()
+        .filter(|event| matches!(event, AgentEvent::ToolStart { .. }))
+        .count();
+    assert_eq!(tool_starts, 1, "no second tool call is issued");
+    let unknown: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::UnknownDelivery {
+                steps,
+                tool_calls,
+                reason,
+            } => Some((*steps, *tool_calls, reason.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unknown.len(), 1, "{events:?}");
+    assert_eq!(unknown[0].0, 2);
+    assert_eq!(unknown[0].1, 1);
+    assert!(
+        unknown[0].2.contains("connection reset"),
+        "{:?}",
+        unknown[0]
+    );
+}
+
 #[tokio::test]
 async fn a_mutating_external_tool_asks_before_it_runs() {
     let dir = tempfile::tempdir().expect("tempdir");

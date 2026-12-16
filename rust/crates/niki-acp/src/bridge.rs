@@ -32,6 +32,8 @@ pub(crate) struct Emitter {
     journal_pending: Vec<String>,
     /// Whether the turn has a journal row; without a store it has none.
     journal_started: bool,
+    /// Steps and tool calls reported by an unknown-delivery event this turn.
+    delivery_unknown: Option<(u32, usize)>,
 }
 
 impl Emitter {
@@ -52,6 +54,7 @@ impl Emitter {
             journal_calls: 0,
             journal_pending: Vec::new(),
             journal_started: false,
+            delivery_unknown: None,
         }
     }
 
@@ -219,6 +222,31 @@ impl Emitter {
                 self.flush_text();
                 self.notify(protocol::message_chunk("agent_message_chunk", text, None));
             }
+            AgentEvent::UnknownDelivery {
+                steps,
+                tool_calls,
+                reason,
+            } => {
+                self.flush_text();
+                self.delivery_unknown = Some((*steps, *tool_calls));
+                self.journal_event(
+                    "delivery_unknown",
+                    None,
+                    None,
+                    json!({
+                        "steps": steps,
+                        "tool_calls": tool_calls,
+                        "reason": reason,
+                    }),
+                );
+                let message = niki_agent::unknown_delivery_message(*tool_calls, reason);
+                self.persist("error", &message);
+                self.notify(protocol::message_chunk(
+                    "agent_message_chunk",
+                    &message,
+                    None,
+                ));
+            }
             AgentEvent::Cancelled | AgentEvent::StepLimit { .. } => self.flush_text(),
             AgentEvent::Usage(_) => {}
         }
@@ -230,12 +258,21 @@ impl Emitter {
         for call_id in std::mem::take(&mut self.journal_pending) {
             self.journal_event("tool_end", Some(&call_id), None, json!({"cancelled": true}));
         }
-        self.journal_event(
-            "turn_end",
-            None,
-            None,
-            json!({"reason": reason, "steps": 0, "tool_calls": self.journal_calls}),
+        let unknown = self.delivery_unknown.take();
+        let steps = unknown.map_or(0, |(steps, _)| steps);
+        let tool_calls = unknown.map_or(
+            usize::try_from(self.journal_calls).unwrap_or(usize::MAX),
+            |(_, calls)| calls,
         );
+        let mut payload = json!({
+            "reason": reason,
+            "steps": steps,
+            "tool_calls": tool_calls,
+        });
+        if unknown.is_some() {
+            payload["delivery"] = json!("unknown");
+        }
+        self.journal_event("turn_end", None, None, payload);
     }
 
     /// Record a turn that ended in an error.

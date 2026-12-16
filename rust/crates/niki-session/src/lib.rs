@@ -982,6 +982,48 @@ impl SessionStore {
         Ok(calls)
     }
 
+    /// Tool calls in the newest turn when its provider result was never
+    /// acknowledged.
+    ///
+    /// A turn that ended in `error` after at least one tool ran records
+    /// `"delivery":"unknown"` in its `turn_end` payload. Returns the count of
+    /// tool calls that already ran, so a resumed screen can say the effects
+    /// may be on disk and were not replayed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn unknown_delivery_tool_calls(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<usize>, SessionError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM events
+                 WHERE session_id = ?1 AND kind = 'turn_end'
+                 ORDER BY seq DESC LIMIT 1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+            return Ok(None);
+        };
+        if value.get("delivery").and_then(serde_json::Value::as_str) != Some("unknown") {
+            return Ok(None);
+        }
+        let calls = value
+            .get("tool_calls")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|calls| usize::try_from(calls).ok())
+            .unwrap_or(0);
+        Ok(Some(calls))
+    }
+
     /// Record one file a tool call changed, with both fingerprints.
     ///
     /// The before-image is kept only when it is text and within
