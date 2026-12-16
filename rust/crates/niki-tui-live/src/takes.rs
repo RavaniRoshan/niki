@@ -385,6 +385,7 @@ fn spawn(
     let errors = log.with_extension("stderr");
     let stderr = File::create(&errors).map_err(|error| format!("{}: {error}", errors.display()))?;
     let mut command = Command::new(&runner.program);
+    niki_exec::filter_host_env(&mut command);
     command.arg("-n").arg(prompt).arg("--root").arg(root).args([
         "--mode",
         mode,

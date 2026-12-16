@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 361ef6987871adaaf57930564d8bb8adc4a72cb72d42bbca7c9216e62283ff6c
+  source-sha256: 705037d2f681793bcbe7148d7780472e791fb0cd148248c76d8c9397bc39e3fe
 -->
 # Security policy
 
@@ -91,7 +91,7 @@ mode.
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
 | Skills | Instruction files the model reads. A skill cannot execute code by itself, but it can direct the model to call a tool, and those calls meet the same policy gate. |
 | Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. Each archive also carries a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki-agent` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. |
-| Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. |
+| Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. Provider keys stay out of child environments: every process Niki starts — shell tool, hooks, the `!` shell, the status line, the editor, MCP servers, the preview browser — is stripped of credential-shaped variables unless `[execution].env_keep` names one on purpose. Diagnostics print the names of credential variables, never their values. |
 | Network | Outbound requests go to the provider endpoint and the MCP endpoints you configure; to the page a `web_fetch` or `web_search` call names, after you approve it; to GitHub's release API when you run `niki update` or `/update`; and to the local page `/preview` opens. This build makes no automatic update check, telemetry request, pricing refresh, or remote-configuration fetch. |
 | Session data | `sessions.db` holds prompts, answers and tool output under `~/.niki` (or `NIKI_HOME`). Protect that directory like any other transcript. |
 | The composer | A draft is cleaned of invisible characters — the tag block, bidi overrides, zero-width spaces, joiners' non-printing neighbours — before it is sent. The cleaned text goes back into the composer with a notice, and the next Enter sends it, so an instruction hidden in a paste is never sent unseen. |
@@ -109,8 +109,6 @@ mode.
 - Outside the Linux restricted profile there is no kernel boundary: approval
   decides what asks, not what an approved command can do. The restricted
   profile is not implemented for macOS or Windows yet.
-- A shell command in the default profile inherits the whole environment,
-  including provider keys.
 - Reads and runs share one approval axis. `--read-only` refuses the writes the
   file tools (`write_file`, `edit_file`) would make, in every mode including
   YOLO. A shell command is a run decision, not a write decision: it follows

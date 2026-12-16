@@ -93,6 +93,14 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Child processes no longer inherit provider credentials. Every program Niki
+  starts — the shell tool, hooks, the `!` shell, the status line, the editor,
+  clipboard readers, MCP stdio servers, `/preview`'s browser and take
+  children — is stripped of provider key variables and credential-shaped
+  names (`*_API_KEY`, `*_TOKEN`, `*_SECRET`), on the host profile and inside
+  the restricted sandbox alike. `[execution].env_keep` in `config.toml`
+  forwards a named variable on purpose, and `niki doctor` still prints only
+  credential names, never values.
 - A worker thread that exits without finishing its turn is no longer a silent
   void. Submitting a prompt to a dead worker now reports "the worker stopped;
   this prompt was not sent" instead of dropping or queueing it, and a session

@@ -1444,3 +1444,104 @@ fn a_take_runs_the_real_binary_in_a_worktree_and_keep_applies_it() {
         "an ephemeral take saves no session"
     );
 }
+
+/// A turn whose scripted model calls the shell tool with `printenv`.
+fn shell_env_turn() -> String {
+    sse(&[
+        json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "id": "call_1",
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "arguments": "{\"command\":\"printenv\"}"
+            }
+        }]}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 2}}),
+    ])
+}
+
+/// A shell child sees no provider key and no credential-shaped variable,
+/// unless `[execution].env_keep` names the variable on purpose.
+#[test]
+fn a_shell_child_gets_a_filtered_environment() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config.toml");
+
+    let run = |env_keep: Option<&str>| -> (bool, String, String, Vec<String>) {
+        // Every run gets its own mock: `serve` answers each scripted response
+        // once and then drops its listener.
+        let (base_url, seen) = serve(vec![shell_env_turn(), answer_turn()]);
+        if let Some(keep) = env_keep {
+            std::fs::write(
+                &config,
+                format!(
+                    "[models]\ndefault = \"mock:mock-model\"\n\n[providers.mock]\nbase_url = \"{base_url}\"\napi_key_env = \"NIKI_TEST_KEY\"\n\n[execution]\nenv_keep = [\"{keep}\"]\n"
+                ),
+            )
+            .expect("config");
+        } else {
+            write_config(&config, &base_url);
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+            .args([
+                "-n",
+                "run printenv",
+                "--quiet",
+                "--mode",
+                "auto",
+                "--allow",
+                "printenv",
+            ])
+            .arg("--config")
+            .arg(&config)
+            .arg("--root")
+            .arg(workspace.path())
+            .env("NIKI_TEST_KEY", "test-key-value")
+            .env("NIKI_TEST_TOKEN", "test-token-value")
+            .env("NIKI_HOME", home.path())
+            .output()
+            .expect("run niki");
+        let requests = seen.lock().expect("lock").clone();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            requests,
+        )
+    };
+
+    let (ok, stdout, stderr, requests) = run(None);
+    assert!(ok, "stdout: {stdout}\nstderr: {stderr}");
+    let tool_result = requests
+        .iter()
+        .find(|request| request.contains("\"role\":\"tool\""))
+        .expect("the tool result reaches the model");
+    assert!(
+        !tool_result.contains("test-key-value") && !tool_result.contains("test-token-value"),
+        "a shell child leaked a credential: {tool_result}"
+    );
+    assert!(
+        tool_result.contains("NIKI_HOME"),
+        "the child lost its ordinary environment: {tool_result}"
+    );
+
+    let (ok, stdout, stderr, requests) = run(Some("NIKI_TEST_KEY"));
+    assert!(ok, "stdout: {stdout}\nstderr: {stderr}");
+    let tool_result = requests
+        .iter()
+        .find(|request| request.contains("\"role\":\"tool\""))
+        .expect("the tool result reaches the model");
+    assert!(
+        tool_result.contains("NIKI_TEST_KEY=test-key-value"),
+        "env_keep did not forward the named variable: {tool_result}"
+    );
+    assert!(
+        !tool_result.contains("test-token-value"),
+        "env_keep widened past its name: {tool_result}"
+    );
+}

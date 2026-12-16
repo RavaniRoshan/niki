@@ -6,10 +6,120 @@
 //! `cmd.exe /d /s /c` with the line passed raw, so cmd parses its own quoting
 //! rather than receiving an escaped argument.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{OnceLock, RwLock};
+
+/// Credentials that reached the registry and names a user asked to keep.
+///
+/// Process-wide so every child-spawn site filters with the same policy,
+/// including sites that build their `Command` directly instead of through
+/// [`shell_command`]. A name in the keep list overrides a credential hit by
+/// exact match, so `env_keep` documents an intentional forward and wins over
+/// both the configured set and the suffix heuristic.
+static CREDENTIAL_ENVS: OnceLock<RwLock<CredentialEnvs>> = OnceLock::new();
+
+#[derive(Debug, Default)]
+struct CredentialEnvs {
+    configured: BTreeSet<String>,
+    kept: BTreeSet<String>,
+}
+
+/// Record credential variable names so children can be denied them.
+///
+/// `configured` holds the names provider blocks say their keys come from;
+/// `kept` holds `[execution].env_keep` names, which override the filter by
+/// exact match. Calling twice merges: a later config load can only widen the
+/// set, never unlearn a name that was already there, because a stale child may
+/// still be running under the wider policy.
+pub fn set_credential_env_names(configured: &[String], kept: &[String]) {
+    let lock = CREDENTIAL_ENVS.get_or_init(|| RwLock::new(CredentialEnvs::default()));
+    let Ok(mut set) = lock.write() else {
+        return;
+    };
+    set.configured.extend(configured.iter().cloned());
+    set.kept.extend(kept.iter().cloned());
+}
+
+/// Whether `name` should be stripped from a child's environment.
+///
+/// True when the config named it as a credential source, or when it ends in
+/// `_API_KEY`, `_TOKEN` or `_SECRET` — the heuristic catches a provider the
+/// config never mentioned — except when `[execution].env_keep` names it
+/// exactly.
+#[must_use]
+pub fn credential_env_name(name: &str) -> bool {
+    let Some(lock) = CREDENTIAL_ENVS.get() else {
+        return false;
+    };
+    let Ok(set) = lock.read() else {
+        return false;
+    };
+    if set.kept.contains(name) {
+        return false;
+    }
+    if set.configured.contains(name) {
+        return true;
+    }
+    ["_API_KEY", "_TOKEN", "_SECRET"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+/// Whether `name` is a credential variable the config knows about.
+///
+/// Only the configured set and the keep list decide here; the suffix
+/// heuristic in [`credential_env_name`] is deliberately absent so the
+/// restricted profile never widens its fixed keep list on a name like
+/// `GITHUB_TOKEN`.
+#[must_use]
+pub fn configured_env_name(name: &str) -> bool {
+    let Some(lock) = CREDENTIAL_ENVS.get() else {
+        return false;
+    };
+    let Ok(set) = lock.read() else {
+        return false;
+    };
+    set.configured.contains(name)
+}
+
+/// Whether `name` is on the `[execution].env_keep` list.
+#[must_use]
+pub fn kept_env_name(name: &str) -> bool {
+    let Some(lock) = CREDENTIAL_ENVS.get() else {
+        return false;
+    };
+    let Ok(set) = lock.read() else {
+        return false;
+    };
+    set.kept.contains(name)
+}
+
+/// The credential variable names present in `env`, per the active policy.
+#[must_use]
+pub fn credential_names_in(env: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
+    env.into_iter()
+        .filter_map(|(name, _)| {
+            name.to_str()
+                .filter(|name| credential_env_name(name))
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Deny every credential variable to `command`.
+///
+/// Applied inside [`shell_command`] for the host profile and available to
+/// spawn sites that build their own `Command`. The restricted profile needs no
+/// call: `--clearenv` rebuilds its environment from a fixed keep list.
+pub fn filter_host_env(command: &mut Command) {
+    for name in credential_names_in(std::env::vars_os()) {
+        command.env_remove(&name);
+    }
+}
 
 /// The shell a command line is handed to, as it can be shown to a person.
 #[cfg(windows)]
@@ -108,6 +218,13 @@ impl std::error::Error for SandboxError {}
 /// The caller still sets the working directory and the standard handles.
 #[must_use]
 pub fn shell_command(line: &str) -> Command {
+    let mut command = raw_shell_command(line);
+    filter_host_env(&mut command);
+    command
+}
+
+/// The platform shell for `line` with the inherited environment untouched.
+fn raw_shell_command(line: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -223,7 +340,13 @@ const SECRET_HOME_PATHS: &[&str] = &[
 /// The sandbox arguments shared by every restricted command.
 fn bwrap_args(cwd: &Path, root: &Path) -> Vec<OsString> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    bwrap_args_with(cwd, root, home.as_deref(), std::env::vars_os())
+    bwrap_args_with(
+        cwd,
+        root,
+        home.as_deref(),
+        std::env::vars_os(),
+        std::env::vars_os(),
+    )
 }
 
 /// [`bwrap_args`] with the home directory and environment supplied, so the
@@ -233,6 +356,7 @@ fn bwrap_args_with(
     root: &Path,
     home: Option<&Path>,
     env: impl IntoIterator<Item = (OsString, OsString)>,
+    keep_env: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--die-with-parent",
@@ -289,6 +413,19 @@ fn bwrap_args_with(
                 .is_some_and(|name| KEPT_ENV.contains(&name) || name.starts_with("LC_"))
         })
         .collect();
+    // `[execution].env_keep` names an intentional forward: the variable rides
+    // into the sandbox exactly as the host profile keeps it.
+    let kept_names: std::collections::BTreeSet<String> = kept
+        .iter()
+        .filter_map(|(name, _)| name.to_str().map(str::to_owned))
+        .collect();
+    for (name, value) in keep_env {
+        let Some(name) = name.to_str() else { continue };
+        if kept_names.contains(name) || !kept_env_name(name) {
+            continue;
+        }
+        kept.push((OsString::from(name), value));
+    }
     // HOME moves to the private tmp; toolchains found through the real home
     // keep working by naming their directories explicitly.
     if let Some(home) = home {
@@ -405,6 +542,7 @@ mod tests {
             Path::new("/work"),
             Some(home.path()),
             env,
+            [],
         );
         let text: Vec<String> = args
             .iter()
@@ -443,7 +581,7 @@ mod tests {
         std::fs::write(real.join(".netrc"), "machine x").expect("netrc");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
 
-        let args = bwrap_args_with(Path::new("/work"), Path::new("/work"), Some(&link), []);
+        let args = bwrap_args_with(Path::new("/work"), Path::new("/work"), Some(&link), [], []);
         let text: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -514,6 +652,93 @@ mod tests {
             "the workspace write is visible to the host"
         );
         assert!(!outside.exists(), "the outside write never landed");
+    }
+    #[test]
+    fn the_host_filter_drops_credential_names_and_honors_the_keep_list() {
+        // The registry is process-wide, so the test both feeds it and reads it
+        // back through `shell_command` like a real child-spawn site would.
+        super::set_credential_env_names(
+            &["NIKI_TEST_KEY".to_owned()],
+            &["NIKI_TEST_KEEP".to_owned()],
+        );
+        assert!(super::credential_env_name("NIKI_TEST_KEY"));
+        assert!(super::credential_env_name("SOMETHING_TOKEN"));
+        assert!(super::credential_env_name("SOMETHING_SECRET"));
+        assert!(super::credential_env_name("SOMETHING_ELSE_API_KEY"));
+        assert!(!super::credential_env_name("PATH"));
+        assert!(!super::credential_env_name("NIKI_TEST_KEEP"));
+        assert!(!super::credential_env_name("TOKEN_COUNT"));
+        assert!(!super::credential_env_name("SECRET_ID"));
+        assert!(!super::credential_env_name("API_KEY"));
+
+        let command = super::shell_command("true");
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter_map(|(name, value)| {
+                let name = name.to_str()?;
+                value.is_none().then(|| name.to_owned())
+            })
+            .collect();
+        // Whatever this machine's environment holds, only credential-shaped
+        // names are marked for removal, and a keep-list name never is.
+        assert!(
+            removed.iter().all(|name| super::credential_env_name(name)),
+            "{removed:?}"
+        );
+        assert!(
+            !removed.contains(&"NIKI_TEST_KEEP".to_owned()),
+            "{removed:?}"
+        );
+        assert!(super::configured_env_name("NIKI_TEST_KEY"));
+        assert!(!super::configured_env_name("SOMETHING_TOKEN"));
+        assert!(super::kept_env_name("NIKI_TEST_KEEP"));
+        assert!(!super::kept_env_name("PATH"));
+
+        // The name scan behind `filter_host_env`, checked with a fixed
+        // environment so the assertion does not depend on this machine.
+        let scanned = super::credential_names_in([
+            (OsString::from("NIKI_TEST_KEY"), OsString::from("v")),
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("SOMETHING_TOKEN"), OsString::from("v")),
+            (OsString::from("NIKI_TEST_KEEP"), OsString::from("v")),
+        ]);
+        let mut scanned = scanned;
+        scanned.sort();
+        assert_eq!(scanned, ["NIKI_TEST_KEY", "SOMETHING_TOKEN"]);
+    }
+
+    #[test]
+    fn the_restricted_profile_keeps_env_keep_names_but_not_other_secrets() {
+        super::set_credential_env_names(
+            &["NIKI_TEST_KEY".to_owned()],
+            &["NIKI_TEST_KEEP".to_owned()],
+        );
+        let env = [
+            ("PATH", "/usr/bin"),
+            ("NIKI_TEST_KEEP", "wanted"),
+            ("NIKI_TEST_KEY", "key-value"),
+            ("SOMETHING_TOKEN", "token-value"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let args = super::bwrap_args_with(
+            Path::new("/work"),
+            Path::new("/work"),
+            None,
+            env.iter().cloned(),
+            env.iter().cloned(),
+        );
+        let text: Vec<String> = args
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        let joined = text.join(" ");
+        assert!(
+            joined.contains("--setenv NIKI_TEST_KEEP wanted"),
+            "{joined}"
+        );
+        assert!(!joined.contains("key-value"), "{joined}");
+        assert!(!joined.contains("token-value"), "{joined}");
+        assert!(joined.contains("--setenv PATH /usr/bin"), "{joined}");
     }
 }
 

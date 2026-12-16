@@ -211,6 +211,7 @@ fn run(args: Vec<String>) -> Result<i32> {
         .unwrap_or_else(|| config_home().join("config.toml"));
     let config =
         Config::load(&config_path).with_context(|| format!("read {}", config_path.display()))?;
+    install_env_policy(&config);
 
     if let Some(prompt) = options.prompt.clone() {
         headless(options, &config, &config_path, prompt)
@@ -219,6 +220,28 @@ fn run(args: Vec<String>) -> Result<i32> {
     } else {
         screen(options, config, config_path)
     }
+}
+
+/// Teach the process-wide child-environment filter what must not leak.
+///
+/// Called once after config load, before any entry point spawns a child: the
+/// shell tool, hooks, `!` shell, status line, editor, clipboard readers, MCP
+/// stdio servers and take children all strip the names registered here. The
+/// configured set comes from every provider this config can resolve — the key
+/// variable each block names, plus the variable the provider's name would
+/// imply — and the keep list is `[execution].env_keep`.
+fn install_env_policy(config: &Config) {
+    let mut configured: Vec<String> = Vec::new();
+    for name in config.provider_names() {
+        let Some(provider) = config.provider(&name) else {
+            continue;
+        };
+        if let Some(key_env) = provider.api_key_env.clone() {
+            configured.push(key_env);
+        }
+        configured.push(niki_config::edit::env_name(&name));
+    }
+    niki_exec::set_credential_env_names(&configured, &config.env_keep);
 }
 
 /// `niki mcp …`: edit the MCP servers in `config.toml`.

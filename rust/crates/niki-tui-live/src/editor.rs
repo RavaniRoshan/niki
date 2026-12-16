@@ -145,11 +145,9 @@ impl EditError {
 pub fn run_editor(command: &EditorCommand, path: &Path) -> Result<(), EditError> {
     let mut attempts = 0;
     let status = loop {
-        match ProcessCommand::new(command.program())
-            .args(command.args())
-            .arg(path)
-            .status()
-        {
+        let mut process = ProcessCommand::new(command.program());
+        niki_exec::filter_host_env(&mut process);
+        match process.args(command.args()).arg(path).status() {
             Ok(status) => break status,
             // A script written moments ago is briefly unexecutable: some other
             // process still holds a write descriptor on it, and `exec` answers

@@ -108,6 +108,7 @@ pub fn clean(path: &Path) -> PathBuf {
 pub fn clipboard_image() -> Result<Vec<u8>, AttachError> {
     for &(program, arguments) in readers() {
         let mut command = Command::new(program);
+        niki_exec::filter_host_env(&mut command);
         command.args(arguments);
         if let Some(bytes) = run_reader(command) {
             return Ok(bytes);

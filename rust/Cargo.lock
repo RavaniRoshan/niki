@@ -1050,6 +1050,7 @@ dependencies = [
  "futures-util",
  "niki-agent",
  "niki-config",
+ "niki-exec",
  "niki-policy",
  "niki-provider",
  "niki-tools",

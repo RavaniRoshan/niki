@@ -266,6 +266,14 @@ pub struct Config {
     /// and enforced by the tool that builds the command; a host without the
     /// sandbox program refuses the command rather than running it unprotected.
     pub execution: niki_exec::Profile,
+    /// `[execution].env_keep`: credential-shaped variables forwarded on
+    /// purpose.
+    ///
+    /// Every child environment is stripped of provider keys and credential-
+    /// shaped names unless the exact name appears here. The list is validated
+    /// (non-empty, unique) when the file is read and consulted verbatim:
+    /// variable names are case-sensitive.
+    pub env_keep: Vec<String>,
 }
 
 /// The `[ui.workspace]` table, before the app applies it.
@@ -493,6 +501,7 @@ struct RawConfig {
 #[serde(default)]
 struct RawExecution {
     profile: Option<String>,
+    env_keep: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -779,6 +788,7 @@ fn normalize_kind(kind: &str) -> String {
 impl RawConfig {
     fn into_config(self) -> Result<Config, ConfigError> {
         let execution = execution_profile(self.execution.profile.as_deref())?;
+        let env_keep = env_keep_list(self.execution.env_keep)?;
         let workspace = self.ui.workspace.into_workspace()?;
         let mut providers = self.models.providers;
         // The README documents `[providers.<name>]`; the reader also accepts
@@ -820,8 +830,33 @@ impl RawConfig {
             keys: self.keys,
             credentials: BTreeMap::new(),
             execution,
+            env_keep,
         })
     }
+}
+
+/// Read `[execution].env_keep`; an empty entry or a duplicate is an error, so
+/// an intentional forward is written exactly once and never by accident.
+fn env_keep_list(values: Option<Vec<String>>) -> Result<Vec<String>, ConfigError> {
+    let Some(values) = values else {
+        return Ok(Vec::new());
+    };
+    let mut kept: Vec<String> = Vec::with_capacity(values.len());
+    for value in values {
+        let name = value.trim();
+        if name.is_empty() {
+            return Err(ConfigError::Execution {
+                message: "env_keep holds an empty name; name the variable to keep".to_owned(),
+            });
+        }
+        if kept.iter().any(|kept| kept.eq_ignore_ascii_case(name)) {
+            return Err(ConfigError::Execution {
+                message: format!("env_keep names `{name}` twice; keep a variable once"),
+            });
+        }
+        kept.push(name.to_owned());
+    }
+    Ok(kept)
 }
 
 /// Read `[execution].profile`; an unrecognised value is an error, not a silent
@@ -1531,6 +1566,31 @@ models = ["claude-custom"]
             .expect_err("an unknown profile is not a silent host run");
         assert!(error.to_string().contains("[execution].profile"), "{error}");
         assert!(error.to_string().contains("restrictd"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn env_keep_is_read_trimmed_and_unique_but_empty_or_duplicate_names_are_refused()
+    -> Result<(), ConfigError> {
+        let kept =
+            Config::from_str("[execution]\nenv_keep = [\" NIKI_TEST_KEEP \", \"CI\"]\n")?.env_keep;
+        assert_eq!(kept, vec!["NIKI_TEST_KEEP", "CI"]);
+
+        assert!(Config::from_str("")?.env_keep.is_empty());
+        assert!(
+            Config::from_str("[execution]\nenv_keep = []\n")?
+                .env_keep
+                .is_empty()
+        );
+
+        let empty = Config::from_str("[execution]\nenv_keep = [\" \"]\n")
+            .expect_err("an empty name is not a forward");
+        assert!(empty.to_string().contains("[execution]"), "{empty}");
+        assert!(empty.to_string().contains("env_keep"), "{empty}");
+
+        let duplicate = Config::from_str("[execution]\nenv_keep = [\"CI\", \"ci\"]\n")
+            .expect_err("a name kept twice is written by accident");
+        assert!(duplicate.to_string().contains("env_keep"), "{duplicate}");
         Ok(())
     }
 

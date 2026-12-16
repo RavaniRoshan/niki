@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 5c4ae5ab4a9410c4b933f3233d3ee7b22051ae6d69423ac957e90b934ef07a62
+  source-sha256: 8eb14dc2dcd9b9806e5be6ec6d7e3f7e745e366e0c2c65a5f7c4720cfe8651cc
 -->
 # Changelog
 
@@ -98,6 +98,14 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Child processes no longer inherit provider credentials. Every program Niki
+  starts — the shell tool, hooks, the `!` shell, the status line, the editor,
+  clipboard readers, MCP stdio servers, `/preview`'s browser and take
+  children — is stripped of provider key variables and credential-shaped
+  names (`*_API_KEY`, `*_TOKEN`, `*_SECRET`), on the host profile and inside
+  the restricted sandbox alike. `[execution].env_keep` in `config.toml`
+  forwards a named variable on purpose, and `niki doctor` still prints only
+  credential names, never values.
 - A worker thread that exits without finishing its turn is no longer a silent
   void. Submitting a prompt to a dead worker now reports "the worker stopped;
   this prompt was not sent" instead of dropping or queueing it, and a session
