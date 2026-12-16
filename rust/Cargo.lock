@@ -961,6 +961,7 @@ version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-agent",
+ "niki-exec",
  "niki-policy",
  "niki-provider",
  "niki-session",
@@ -1124,6 +1125,7 @@ dependencies = [
 name = "niki-session"
 version = "2.11.0-beta.1"
 dependencies = [
+ "niki-exec",
  "niki-goal",
  "niki-provider",
  "rusqlite",

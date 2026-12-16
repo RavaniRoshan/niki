@@ -315,6 +315,143 @@ fn headless_reports_unknown_delivery_after_a_local_effect_without_replay() {
     assert!(end.payload.contains("\"tool_calls\":1"), "{}", end.payload);
 }
 
+/// Serve one HTTP response with an explicit status, for error-path fixtures.
+fn serve_status(status: u16, body: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    let response = body.to_owned();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let body = read_request(&mut stream);
+        recorded.lock().expect("lock").push(body);
+        let reason = if status == 401 {
+            "Unauthorized"
+        } else {
+            "Error"
+        };
+        let head = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    (format!("http://{address}"), seen)
+}
+
+#[test]
+fn diagnostics_and_children_never_leak_a_fixture_provider_secret() {
+    const MARKER: &str = "public-dummy-marker-93ab";
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, _seen) =
+        serve_status(401, &format!("{{\"error\":\"invalid api key {MARKER}\"}}"));
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let failed = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "fail the request",
+            "--mode",
+            "auto",
+            "--output-format",
+            "jsonl",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", MARKER)
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&failed.stdout);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success(), "{stdout}\n{stderr}");
+    assert!(!stderr.contains(MARKER), "terminal error leaked: {stderr}");
+    assert!(!stdout.contains(MARKER), "public stream leaked: {stdout}");
+    assert!(stderr.contains("[redacted]"), "{stderr}");
+    let values = jsonl_objects(&stdout);
+    let error = values
+        .iter()
+        .find(|value| value["type"] == "error")
+        .expect("error line");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("[redacted]")),
+        "{error}"
+    );
+
+    let exported = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args(["-n", "/export", "--quiet"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", MARKER)
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki export");
+    assert!(
+        exported.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let path = String::from_utf8_lossy(&exported.stdout).trim().to_owned();
+    let markdown = std::fs::read_to_string(&path).expect("export file");
+    assert!(
+        !markdown.contains(MARKER),
+        "public export leaked: {markdown}"
+    );
+
+    let (child_url, _child_seen) = serve(vec![
+        shell_command_turn("printf '%s' \"${NIKI_TEST_KEY:-missing}\" > env-check.txt"),
+        answer_turn(),
+    ]);
+    let child_config_dir = tempfile::tempdir().expect("config");
+    let child_config = child_config_dir.path().join("config.toml");
+    write_config(&child_config, &child_url);
+    let child = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "check the child environment",
+            "--mode",
+            "yolo",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&child_config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", MARKER)
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki child check");
+    assert!(
+        child.status.success(),
+        "exit {:?}\nstderr: {}",
+        child.status.code(),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let observed = std::fs::read_to_string(workspace.path().join("env-check.txt")).expect("file");
+    assert_eq!(observed, "missing", "the child saw the credential variable");
+    assert!(
+        !String::from_utf8_lossy(&child.stdout).contains(MARKER),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
 #[test]
 fn discovered_skills_reach_the_request_system_prompt() {
     let workspace = tempfile::tempdir().expect("workspace");

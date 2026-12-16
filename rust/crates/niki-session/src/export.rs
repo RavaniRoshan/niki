@@ -113,19 +113,20 @@ pub fn markdown(summary: &Summary, messages: &[Message]) -> String {
     out.push_str("\n\n");
 
     for message in messages {
+        let content = niki_exec::redact_secrets(&message.content);
         match message.role.as_str() {
             "user" => {
                 out.push_str("## You\n\n");
-                out.push_str(&message.content);
+                out.push_str(&content);
                 out.push_str("\n\n");
             }
             "assistant" => {
                 out.push_str("## Niki\n\n");
-                out.push_str(&message.content);
+                out.push_str(&content);
                 out.push_str("\n\n");
             }
             "tool_result" | "tool_error" => {
-                let (name, result) = split_record(&message.content);
+                let (name, result) = split_record(&content);
                 out.push_str("```");
                 out.push_str(fence_label(name));
                 out.push('\n');

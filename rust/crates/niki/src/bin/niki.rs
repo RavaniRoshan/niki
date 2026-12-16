@@ -233,16 +233,33 @@ fn run(args: Vec<String>) -> Result<i32> {
 /// imply — and the keep list is `[execution].env_keep`.
 fn install_env_policy(config: &Config) {
     let mut configured: Vec<String> = Vec::new();
+    let mut secrets: Vec<String> = Vec::new();
     for name in config.provider_names() {
         let Some(provider) = config.provider(&name) else {
             continue;
         };
+        if let Some(key) = provider.api_key.clone() {
+            secrets.push(key);
+        }
         if let Some(key_env) = provider.api_key_env.clone() {
+            if let Ok(value) = std::env::var(&key_env) {
+                secrets.push(value);
+            }
             configured.push(key_env);
         }
-        configured.push(niki_config::edit::env_name(&name));
+        let implied = niki_config::edit::env_name(&name);
+        if let Ok(value) = std::env::var(&implied) {
+            secrets.push(value);
+        }
+        configured.push(implied);
+    }
+    for (name, value) in std::env::vars() {
+        if niki_exec::credential_env_name(&name) {
+            secrets.push(value);
+        }
     }
     niki_exec::set_credential_env_names(&configured, &config.env_keep);
+    niki_exec::set_credential_secret_values(&secrets);
 }
 
 /// `niki mcp …`: edit the MCP servers in `config.toml`.
@@ -2902,6 +2919,7 @@ impl JsonlStream {
     }
 
     fn error(&self, out: &mut impl Write, message: &str) {
+        let message = niki_exec::redact_secrets(message);
         self.write(out, json!({"type": "error", "message": message}));
     }
 
@@ -2952,9 +2970,11 @@ fn truncate_tool_text(text: &str) -> (&str, bool) {
 /// (clipboard writes, title changes, cursor moves). `is_control` covers C0,
 /// DEL and C1.
 fn sanitize_terminal(text: &str) -> String {
-    text.chars()
+    let clean: String = text
+        .chars()
         .filter(|character| !character.is_control())
-        .collect()
+        .collect();
+    niki_exec::redact_secrets(&clean)
 }
 
 /// Shorten a multi-line argument or result to one readable line.

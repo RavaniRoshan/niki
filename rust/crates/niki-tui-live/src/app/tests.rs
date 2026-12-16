@@ -4670,6 +4670,37 @@ fn a_turn_end_reports_why_it_stopped() {
 }
 
 #[test]
+fn a_failed_turn_and_review_redact_a_registered_provider_secret() {
+    const MARKER: &str = "public-dummy-marker-93ab";
+    niki_exec::set_credential_secret_values(&[MARKER.to_owned()]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut app = app();
+    app.attach_sessions(store(&temp));
+    type_text(&mut app, "fail");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::Submit(_))
+    ));
+    assert_eq!(
+        app.finish(Err(format!(
+            "provider failed: HTTP 401: invalid key {MARKER}"
+        ))),
+        None
+    );
+    let rows = app.transcript.rows();
+    let shown: String = rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!shown.contains(MARKER), "{shown}");
+    assert!(shown.contains("[redacted]"), "{shown}");
+    let review = crate::review::redact(&format!("failed with {MARKER}"), None);
+    assert!(!review.contains(MARKER), "{review}");
+    assert!(review.contains("[redacted]"), "{review}");
+}
+
+#[test]
 fn unknown_delivery_is_noticed_and_journaled_with_the_effect_count() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut app = app();

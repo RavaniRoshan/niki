@@ -3366,7 +3366,10 @@ impl App {
                 }
             }
             AgentEvent::Usage(usage) => add_usage(&mut self.status.tokens, usage),
-            AgentEvent::Notice(text) => self.transcript.push_notice(text),
+            AgentEvent::Notice(text) => {
+                self.transcript
+                    .push_notice(niki_exec::redact_secrets(&text));
+            }
             AgentEvent::StepLimit { steps } => self
                 .transcript
                 .push_notice(format!("stopped after {steps} model turns")),
@@ -3497,6 +3500,7 @@ impl App {
     /// before it gets here, and a failed one leaves the queue on screen for the
     /// person to decide about.
     pub fn finish(&mut self, result: Result<RunOutcome, String>) -> Option<Command> {
+        let result = result.map_err(|message| niki_exec::redact_secrets(&message));
         self.pending = None;
         self.question = None;
         self.transcript.end_stream();

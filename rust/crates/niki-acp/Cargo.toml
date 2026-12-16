@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Agent Client Protocol server over stdio for the Niki agent"
 
 [dependencies]
+niki-exec = { path = "../niki-exec" }
 futures-util.workspace = true
 niki-agent = { path = "../niki-agent" }
 niki-policy = { path = "../niki-policy" }

@@ -287,7 +287,8 @@ pub fn redact(text: &str, home: Option<&str>) -> String {
     }
     let out = redact_bearer(&out);
     let out = redact_prefixed(&out);
-    redact_assignments(&out)
+    let out = redact_assignments(&out);
+    niki_exec::redact_secrets(&out)
 }
 
 const SECRET_KEYS: &[&str] = &[

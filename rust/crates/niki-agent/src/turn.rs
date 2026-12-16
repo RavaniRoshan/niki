@@ -550,7 +550,7 @@ impl Agent {
             images,
         ));
         if let Some(reason) = prompt_outcome.blocked {
-            return Err(AgentError::HookBlocked { reason });
+            return Err(AgentError::HookBlocked { reason }.redacted());
         }
 
         let cancel = self.cancel.clone();
@@ -676,8 +676,9 @@ impl Agent {
                 {
                     retries += 1;
                     let wait = retry_wait(retries);
+                    let reason = niki_exec::redact_secrets(&source.to_string());
                     on_event(&AgentEvent::Notice(format!(
-                        "{source}; retrying in {}s",
+                        "{reason}; retrying in {}s",
                         wait.as_secs()
                     )));
                     tokio::select! {
@@ -698,14 +699,15 @@ impl Agent {
                     on_event(&AgentEvent::UnknownDelivery {
                         steps,
                         tool_calls,
-                        reason: source.to_string(),
+                        reason: niki_exec::redact_secrets(&source.to_string()),
                     });
                 }
                 self.fire_turn_end("error", steps, tool_calls, &last_text);
                 return Err(AgentError::Provider {
                     provider: self.provider.name().to_owned(),
                     source,
-                });
+                }
+                .redacted());
             };
 
             self.messages.push(Message {

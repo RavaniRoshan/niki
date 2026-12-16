@@ -65,7 +65,8 @@ pub fn unknown_delivery_message(tool_calls: usize, reason: &str) -> String {
     };
     format!(
         "unknown delivery: {calls} already ran locally, but the provider response \
-         was not received ({reason}); their effects are kept and nothing was replayed"
+         was not received ({}); their effects are kept and nothing was replayed",
+        niki_exec::redact_secrets(reason)
     )
 }
 

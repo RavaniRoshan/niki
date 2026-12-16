@@ -8,6 +8,7 @@ repository.workspace = true
 description = "SQLite session store for transcripts, resume, and checkpoints"
 
 [dependencies]
+niki-exec = { path = "../niki-exec" }
 niki-goal = { path = "../niki-goal" }
 niki-provider = { path = "../niki-provider" }
 rusqlite.workspace = true

@@ -220,7 +220,8 @@ impl Emitter {
                 // A hook warning or `systemMessage` is for the person, not the
                 // transcript: show it, but do not store it.
                 self.flush_text();
-                self.notify(protocol::message_chunk("agent_message_chunk", text, None));
+                let text = niki_exec::redact_secrets(text);
+                self.notify(protocol::message_chunk("agent_message_chunk", &text, None));
             }
             AgentEvent::UnknownDelivery {
                 steps,
@@ -278,7 +279,8 @@ impl Emitter {
     /// Record a turn that ended in an error.
     pub(crate) fn fail(&mut self, message: &str) {
         self.flush_text();
-        self.persist("error", message);
+        let message = niki_exec::redact_secrets(message);
+        self.persist("error", &message);
     }
 
     fn notify(&self, update: serde_json::Value) {

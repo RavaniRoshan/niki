@@ -564,7 +564,7 @@ impl Server {
         match outcome {
             Ok(outcome) => Ok(json!({ "stopReason": stop_reason(&outcome) })),
             Err(error) => {
-                let message = error.to_string();
+                let message = niki_exec::redact_secrets(&error.to_string());
                 emitter.fail(&message);
                 Err(RpcError::internal(message))
             }

@@ -22,6 +22,13 @@ use std::sync::{OnceLock, RwLock};
 /// both the configured set and the suffix heuristic.
 static CREDENTIAL_ENVS: OnceLock<RwLock<CredentialEnvs>> = OnceLock::new();
 
+/// Secret values known to this process, redacted before text reaches a person.
+///
+/// Provider keys can come from an environment variable or `credentials.toml`;
+/// a failed request may echo one back in its body. Exact values are registered
+/// once after config load and stripped from error text, exports and receipts.
+static SECRET_VALUES: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
+
 #[derive(Debug, Default)]
 struct CredentialEnvs {
     configured: BTreeSet<String>,
@@ -37,11 +44,64 @@ struct CredentialEnvs {
 /// still be running under the wider policy.
 pub fn set_credential_env_names(configured: &[String], kept: &[String]) {
     let lock = CREDENTIAL_ENVS.get_or_init(|| RwLock::new(CredentialEnvs::default()));
+    {
+        let Ok(mut set) = lock.write() else {
+            return;
+        };
+        set.configured.extend(configured.iter().cloned());
+        set.kept.extend(kept.iter().cloned());
+    }
+    let values: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.to_str()?.to_owned();
+            if !credential_env_name(&name) {
+                return None;
+            }
+            let value = value.into_string().ok()?;
+            (value.trim().len() >= 4).then_some(value)
+        })
+        .collect();
+    set_credential_secret_values(&values);
+}
+
+/// Record secret values that must never appear in errors, exports or receipts.
+///
+/// Values shorter than four characters are ignored because replacing them
+/// would corrupt ordinary text.
+pub fn set_credential_secret_values(values: &[String]) {
+    let lock = SECRET_VALUES.get_or_init(|| RwLock::new(BTreeSet::new()));
     let Ok(mut set) = lock.write() else {
         return;
     };
-    set.configured.extend(configured.iter().cloned());
-    set.kept.extend(kept.iter().cloned());
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.len() >= 4 {
+            set.insert(trimmed.to_owned());
+        }
+    }
+}
+
+/// Replace every registered credential value in `text` with `[redacted]`.
+#[must_use]
+pub fn redact_secrets(text: &str) -> String {
+    let Some(lock) = SECRET_VALUES.get() else {
+        return text.to_owned();
+    };
+    let Ok(set) = lock.read() else {
+        return text.to_owned();
+    };
+    if set.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut secrets: Vec<&str> = set.iter().map(String::as_str).collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if out.contains(secret) {
+            out = out.replace(secret, "[redacted]");
+        }
+    }
+    out
 }
 
 /// Whether `name` should be stripped from a child's environment.
@@ -653,6 +713,16 @@ mod tests {
         );
         assert!(!outside.exists(), "the outside write never landed");
     }
+    #[test]
+    fn registered_secret_values_are_redacted_from_messages() {
+        super::set_credential_secret_values(&["public-dummy-marker-93ab".to_owned()]);
+        let cleaned = super::redact_secrets(
+            "mock returned HTTP 401: key public-dummy-marker-93ab was refused",
+        );
+        assert!(!cleaned.contains("public-dummy-marker-93ab"), "{cleaned}");
+        assert!(cleaned.contains("[redacted]"), "{cleaned}");
+    }
+
     #[test]
     fn the_host_filter_drops_credential_names_and_honors_the_keep_list() {
         // The registry is process-wide, so the test both feeds it and reads it
