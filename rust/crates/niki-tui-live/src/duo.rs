@@ -739,6 +739,32 @@ pub fn root_known(cwd: &Path) -> bool {
     cwd.components().next().is_some()
 }
 
+/// Map the validated `[duo.decision]` configuration onto the router policy.
+///
+/// The configuration reader already rejected unknown task names; parsing is
+/// repeated here so the two crates stay independent.
+#[must_use]
+pub fn decision_policy(
+    config: &niki_config::DecisionConfig,
+) -> niki_goal::decision_model::DecisionPolicy {
+    use niki_goal::decision_model::{DecisionPolicy, DecisionTask};
+    DecisionPolicy {
+        enabled: config.enabled,
+        model: config.model.clone().unwrap_or_default(),
+        allowed_tasks: config
+            .allowed_tasks
+            .iter()
+            .filter_map(|task| DecisionTask::parse(task))
+            .collect(),
+        max_input_tokens: config.max_input_tokens,
+        max_output_tokens: config.max_output_tokens,
+        timeout_ms: config.timeout_ms,
+        max_calls_per_goal: config.max_calls_per_goal,
+        max_total_tokens: config.max_total_tokens,
+        revision: "1".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,5 +1038,42 @@ mod tests {
     fn target_roles_route_to_the_right_lane() {
         assert_eq!(ComposeTarget::Planner.role(), PeerRole::Planner);
         assert_eq!(ComposeTarget::Coder.role(), PeerRole::Coder);
+    }
+
+    #[test]
+    fn default_decision_config_maps_to_a_disabled_router_policy() {
+        let policy = decision_policy(&niki_config::DecisionConfig::default());
+        assert!(!policy.enabled);
+        assert_eq!(policy.allowed_tasks.len(), 4);
+        let mut router = niki_goal::decision_model::DecisionRouter::new(policy, None);
+        let request = niki_goal::decision_model::DecisionRequest::new(
+            niki_goal::decision_model::DecisionTask::ClassifyQuestion,
+            "r1",
+            "routine?",
+        );
+        assert_eq!(
+            router.route(niki_goal::decision_model::DecisionRole::Planner, &request),
+            niki_goal::decision_model::RouteResult::Fallback(
+                niki_goal::decision_model::RouteReason::Disabled
+            )
+        );
+    }
+
+    #[test]
+    fn decision_config_tasks_map_to_typed_tasks() {
+        let config = niki_config::Config::from_str(
+            "[duo.decision]\nallowed_tasks = [\"route\", \"rank_evidence\"]\n",
+        )
+        .expect("config");
+        let policy = decision_policy(&config.duo.decision);
+        assert_eq!(
+            policy.allowed_tasks,
+            vec![
+                niki_goal::decision_model::DecisionTask::Route,
+                niki_goal::decision_model::DecisionTask::RankEvidence
+            ]
+        );
+        assert!(!policy.enabled);
+        assert_eq!(policy.max_input_tokens, 1500);
     }
 }

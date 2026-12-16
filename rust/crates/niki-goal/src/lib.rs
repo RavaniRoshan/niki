@@ -17,6 +17,7 @@ use niki_provider::StopKind;
 use serde::{Deserialize, Serialize};
 
 pub mod decision;
+pub mod decision_model;
 
 pub use decision::{Decision, DecisionClass, DecisionLog, DecisionNotice, DecisionSource};
 

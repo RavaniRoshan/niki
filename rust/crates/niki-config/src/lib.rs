@@ -274,6 +274,94 @@ pub struct Config {
     /// (non-empty, unique) when the file is read and consulted verbatim:
     /// variable names are case-sensitive.
     pub env_keep: Vec<String>,
+    /// `[duo]`: the opt-in two-peer limits and optional decision model.
+    pub duo: DuoConfig,
+}
+
+/// The decision tasks the optional router knows, in configuration order.
+pub const DECISION_TASKS: [&str; 4] =
+    ["deduplicate", "rank_evidence", "classify_question", "route"];
+
+/// The `[duo]` table: opt-in limits for the two-peer experiment.
+///
+/// Starting Duo still needs an explicit choice in the session; this block
+/// only bounds the run and names the models. `"inherit"` uses the session's
+/// configured model. Unknown model references are refused when the block is
+/// read, except a disabled decision route whose placeholder stays inert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuoConfig {
+    /// Whether configuration permits starting a second worker.
+    pub enabled: bool,
+    /// Model spec for the Coder, or `"inherit"`.
+    pub coder_model: String,
+    /// Model spec for the Planner, or `"inherit"`.
+    pub planner_model: String,
+    /// Combined token allowance for the run.
+    pub max_total_tokens: u32,
+    /// The Planner's share of the combined allowance.
+    pub max_planner_tokens: u32,
+    /// Capacity kept for final checks and the joint report.
+    pub verification_reserve: u32,
+    /// The optional lightweight decision model.
+    pub decision: DecisionConfig,
+}
+
+impl Default for DuoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            coder_model: "inherit".to_owned(),
+            planner_model: "inherit".to_owned(),
+            max_total_tokens: 100_000,
+            max_planner_tokens: 25_000,
+            verification_reserve: 10_000,
+            decision: DecisionConfig::default(),
+        }
+    }
+}
+
+/// The `[duo.decision]` table: the optional stateless decision model.
+///
+/// `enabled` defaults to false; a disabled route needs no model reference and
+/// cannot change either peer's behavior. Task names are validated against
+/// [`DECISION_TASKS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionConfig {
+    /// Whether routine judgments may be routed to the small model.
+    pub enabled: bool,
+    /// Symbolic model reference, validated against the active configuration
+    /// when routing is enabled.
+    pub model: Option<String>,
+    /// The bounded task names routing may handle.
+    pub allowed_tasks: Vec<String>,
+    /// Largest sanitized input, in estimated tokens.
+    pub max_input_tokens: u32,
+    /// Largest structured reply, in estimated tokens.
+    pub max_output_tokens: u32,
+    /// Per-call timeout in milliseconds.
+    pub timeout_ms: u64,
+    /// Decision requests allowed per goal.
+    pub max_calls_per_goal: u32,
+    /// Tokens reserved inside the shared allowance.
+    pub max_total_tokens: u32,
+}
+
+impl Default for DecisionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: None,
+            allowed_tasks: DECISION_TASKS
+                .iter()
+                .map(|task| (*task).to_owned())
+                .collect(),
+            max_input_tokens: 1500,
+            max_output_tokens: 160,
+            timeout_ms: 1500,
+            max_calls_per_goal: 12,
+            max_total_tokens: 5000,
+        }
+    }
 }
 
 /// The `[ui.workspace]` table, before the app applies it.
@@ -481,6 +569,12 @@ pub enum ConfigError {
         /// What is wrong and which values are accepted.
         message: String,
     },
+    /// One `[duo]` or `[duo.decision]` value cannot be used.
+    #[error("config.toml: [duo]: {message}")]
+    Duo {
+        /// What is wrong and which values are accepted.
+        message: String,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -494,6 +588,7 @@ struct RawConfig {
     notify: Notify,
     status_line: StatusLine,
     keys: BTreeMap<String, String>,
+    duo: RawDuo,
 }
 
 /// The `[execution]` block, before validation.
@@ -785,6 +880,242 @@ fn normalize_kind(kind: &str) -> String {
     }
 }
 
+/// The `[duo]` block, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawDuo {
+    enabled: Option<bool>,
+    coder_model: Option<String>,
+    planner_model: Option<String>,
+    max_total_tokens: Option<i64>,
+    max_planner_tokens: Option<i64>,
+    verification_reserve: Option<i64>,
+    decision: RawDecision,
+}
+
+/// The `[duo.decision]` block, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawDecision {
+    enabled: Option<bool>,
+    model: Option<String>,
+    allowed_tasks: Option<Vec<String>>,
+    max_input_tokens: Option<i64>,
+    max_output_tokens: Option<i64>,
+    timeout_ms: Option<i64>,
+    max_calls_per_goal: Option<i64>,
+    max_total_tokens: Option<i64>,
+}
+
+impl RawDuo {
+    fn into_duo(self, providers: &BTreeMap<String, Provider>) -> Result<DuoConfig, ConfigError> {
+        let coder_model = model_reference(
+            self.coder_model.as_deref().unwrap_or("inherit"),
+            "coder_model",
+            true,
+            providers,
+        )?;
+        let planner_model = model_reference(
+            self.planner_model.as_deref().unwrap_or("inherit"),
+            "planner_model",
+            true,
+            providers,
+        )?;
+        let max_total_tokens = to_u32(
+            duo_number(self.max_total_tokens, "max_total_tokens", 100_000, 1)?,
+            "max_total_tokens",
+        )?;
+        let max_planner_tokens = to_u32(
+            duo_number(self.max_planner_tokens, "max_planner_tokens", 25_000, 0)?,
+            "max_planner_tokens",
+        )?;
+        let verification_reserve = to_u32(
+            duo_number(self.verification_reserve, "verification_reserve", 10_000, 0)?,
+            "verification_reserve",
+        )?;
+        if max_planner_tokens > max_total_tokens {
+            return Err(ConfigError::Duo {
+                message: format!(
+                    "max_planner_tokens = {max_planner_tokens} exceeds max_total_tokens = {max_total_tokens}"
+                ),
+            });
+        }
+        if verification_reserve > max_total_tokens {
+            return Err(ConfigError::Duo {
+                message: format!(
+                    "verification_reserve = {verification_reserve} exceeds max_total_tokens = {max_total_tokens}"
+                ),
+            });
+        }
+        Ok(DuoConfig {
+            enabled: self.enabled.unwrap_or(false),
+            coder_model,
+            planner_model,
+            max_total_tokens,
+            max_planner_tokens,
+            verification_reserve,
+            decision: self.decision.into_decision(providers)?,
+        })
+    }
+}
+
+impl RawDecision {
+    fn into_decision(
+        self,
+        providers: &BTreeMap<String, Provider>,
+    ) -> Result<DecisionConfig, ConfigError> {
+        let defaults = DecisionConfig::default();
+        let enabled = self.enabled.unwrap_or(defaults.enabled);
+        let model = match self.model {
+            Some(model) if model.trim().is_empty() => {
+                return Err(ConfigError::Duo {
+                    message: "decision.model is empty; name a configured provider reference"
+                        .to_owned(),
+                });
+            }
+            Some(model) => Some(model.trim().to_owned()),
+            None => None,
+        };
+        let model = match model {
+            Some(model) if enabled => {
+                Some(model_reference(&model, "decision.model", false, providers)?)
+            }
+            None if enabled => {
+                return Err(ConfigError::Duo {
+                    message: "decision.enabled = true needs decision.model".to_owned(),
+                });
+            }
+            other => other,
+        };
+        let allowed_tasks = match self.allowed_tasks {
+            None => defaults.allowed_tasks,
+            Some(values) => {
+                let mut allowed: Vec<String> = Vec::with_capacity(values.len());
+                for value in values {
+                    let normalized = value.trim().to_ascii_lowercase();
+                    if !DECISION_TASKS.contains(&normalized.as_str()) {
+                        return Err(ConfigError::Duo {
+                            message: format!(
+                                "decision.allowed_tasks names `{value}`; use {}",
+                                DECISION_TASKS
+                                    .iter()
+                                    .map(|task| format!("\"{task}\""))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        });
+                    }
+                    if !allowed.contains(&normalized) {
+                        allowed.push(normalized);
+                    }
+                }
+                allowed
+            }
+        };
+        Ok(DecisionConfig {
+            enabled,
+            model,
+            allowed_tasks,
+            max_input_tokens: to_u32(
+                duo_number(self.max_input_tokens, "decision.max_input_tokens", 1500, 1)?,
+                "decision.max_input_tokens",
+            )?,
+            max_output_tokens: to_u32(
+                duo_number(self.max_output_tokens, "decision.max_output_tokens", 160, 1)?,
+                "decision.max_output_tokens",
+            )?,
+            timeout_ms: to_u64(
+                duo_number(self.timeout_ms, "decision.timeout_ms", 1500, 1)?,
+                "decision.timeout_ms",
+            )?,
+            max_calls_per_goal: to_u32(
+                duo_number(
+                    self.max_calls_per_goal,
+                    "decision.max_calls_per_goal",
+                    12,
+                    1,
+                )?,
+                "decision.max_calls_per_goal",
+            )?,
+            max_total_tokens: to_u32(
+                duo_number(self.max_total_tokens, "decision.max_total_tokens", 5000, 1)?,
+                "decision.max_total_tokens",
+            )?,
+        })
+    }
+}
+
+/// A `[duo]` numeric field: absent takes the default and below-minimum is an
+/// explicit error, never a clamp.
+fn duo_number(value: Option<i64>, field: &str, default: i64, min: i64) -> Result<i64, ConfigError> {
+    let value = value.unwrap_or(default);
+    if value < min {
+        return Err(ConfigError::Duo {
+            message: format!("{field} = {value}; use at least {min}"),
+        });
+    }
+    Ok(value)
+}
+
+fn to_u32(value: i64, field: &str) -> Result<u32, ConfigError> {
+    u32::try_from(value).map_err(|_| ConfigError::Duo {
+        message: format!("{field} = {value} is too large"),
+    })
+}
+
+fn to_u64(value: i64, field: &str) -> Result<u64, ConfigError> {
+    u64::try_from(value).map_err(|_| ConfigError::Duo {
+        message: format!("{field} = {value} is out of range"),
+    })
+}
+
+/// Check a symbolic model reference against the active configuration.
+///
+/// `"inherit"` is allowed for the peer models only. Every other reference is
+/// either `provider:model` or a bare provider profile name, and the provider
+/// must resolve from a built-in or a user `[providers.<name>]` block.
+fn model_reference(
+    value: &str,
+    field: &str,
+    allow_inherit: bool,
+    providers: &BTreeMap<String, Provider>,
+) -> Result<String, ConfigError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(ConfigError::Duo {
+            message: format!("{field} is empty; name a provider reference or \"inherit\""),
+        });
+    }
+    if allow_inherit && value.eq_ignore_ascii_case("inherit") {
+        return Ok("inherit".to_owned());
+    }
+    let (provider, model) = match value.split_once(':') {
+        Some((provider, model)) if !provider.trim().is_empty() && !model.trim().is_empty() => {
+            (provider.trim(), Some(model.trim()))
+        }
+        Some(_) => {
+            return Err(ConfigError::Duo {
+                message: format!(
+                    "{field} = {value:?} is not provider:model; name the provider and model"
+                ),
+            });
+        }
+        None => (value, None),
+    };
+    let known = builtin::builtin(provider).is_some() || providers.contains_key(provider);
+    if !known {
+        return Err(ConfigError::Duo {
+            message: format!(
+                "{field} = {value:?} refers to unknown provider `{provider}`; configure [providers.{provider}] or use a built-in provider"
+            ),
+        });
+    }
+    match model {
+        Some(model) => Ok(format!("{provider}:{model}")),
+        None => Ok(provider.to_owned()),
+    }
+}
+
 impl RawConfig {
     fn into_config(self) -> Result<Config, ConfigError> {
         let execution = execution_profile(self.execution.profile.as_deref())?;
@@ -795,6 +1126,7 @@ impl RawConfig {
         // `[models.providers.<name>]`. A name present in both resolves to the
         // documented top-level block.
         providers.extend(self.providers);
+        let duo = self.duo.into_duo(&providers)?;
 
         let mut mcp_servers = BTreeMap::new();
         for (name, value) in self.mcp_servers {
@@ -831,6 +1163,7 @@ impl RawConfig {
             credentials: BTreeMap::new(),
             execution,
             env_keep,
+            duo,
         })
     }
 }
@@ -1608,5 +1941,197 @@ models = ["claude-custom"]
         if let Ok(path) = env::var("PATH") {
             assert!(!output.contains(&path));
         }
+    }
+
+    #[test]
+    fn duo_defaults_are_opt_in_and_old_configs_stay_valid() -> Result<(), ConfigError> {
+        let config = Config::from_str(README_PROVIDER)?;
+        assert_eq!(config.duo, DuoConfig::default());
+        assert!(!config.duo.enabled);
+        assert!(!config.duo.decision.enabled);
+        assert_eq!(config.duo.coder_model, "inherit");
+        assert_eq!(config.duo.planner_model, "inherit");
+        assert_eq!(config.duo.max_total_tokens, 100_000);
+        assert_eq!(config.duo.max_planner_tokens, 25_000);
+        assert_eq!(config.duo.verification_reserve, 10_000);
+        assert_eq!(config.duo.decision.allowed_tasks, DECISION_TASKS);
+        assert_eq!(config.duo.decision.max_input_tokens, 1500);
+        assert_eq!(config.duo.decision.max_output_tokens, 160);
+        assert_eq!(config.duo.decision.timeout_ms, 1500);
+        assert_eq!(config.duo.decision.max_calls_per_goal, 12);
+        assert_eq!(config.duo.decision.max_total_tokens, 5000);
+        Ok(())
+    }
+
+    #[test]
+    fn duo_block_parses_limits_and_decision_shape() -> Result<(), ConfigError> {
+        let config = Config::from_str(
+            r#"
+[duo]
+enabled = true
+coder_model = "groq:llama-3.3-70b"
+planner_model = "inherit"
+max_total_tokens = 50000
+max_planner_tokens = 12000
+verification_reserve = 5000
+
+[duo.decision]
+enabled = true
+model = "groq:llama-3.3-70b"
+allowed_tasks = ["rank_evidence", "Classify_Question", "rank_evidence"]
+max_input_tokens = 800
+max_output_tokens = 120
+timeout_ms = 900
+max_calls_per_goal = 6
+max_total_tokens = 2000
+"#,
+        )?;
+        assert!(config.duo.enabled);
+        assert_eq!(config.duo.coder_model, "groq:llama-3.3-70b");
+        assert_eq!(config.duo.planner_model, "inherit");
+        assert_eq!(config.duo.max_total_tokens, 50_000);
+        assert_eq!(config.duo.max_planner_tokens, 12_000);
+        assert_eq!(config.duo.verification_reserve, 5_000);
+        let decision = &config.duo.decision;
+        assert!(decision.enabled);
+        assert_eq!(decision.model.as_deref(), Some("groq:llama-3.3-70b"));
+        assert_eq!(
+            decision.allowed_tasks,
+            ["rank_evidence", "classify_question"]
+        );
+        assert_eq!(decision.max_input_tokens, 800);
+        assert_eq!(decision.max_output_tokens, 120);
+        assert_eq!(decision.timeout_ms, 900);
+        assert_eq!(decision.max_calls_per_goal, 6);
+        assert_eq!(decision.max_total_tokens, 2000);
+        Ok(())
+    }
+
+    #[test]
+    fn a_disabled_decision_placeholder_loads_but_enabling_requires_a_real_reference()
+    -> Result<(), ConfigError> {
+        let placeholder = r#"
+[duo.decision]
+enabled = false
+model = "configured-decision-model"
+"#;
+        let config = Config::from_str(placeholder)?;
+        assert!(!config.duo.decision.enabled);
+        assert_eq!(
+            config.duo.decision.model.as_deref(),
+            Some("configured-decision-model")
+        );
+
+        let enabled = placeholder.replace("enabled = false", "enabled = true");
+        let error = Config::from_str(&enabled).expect_err("enabling needs a real provider");
+        assert!(error.to_string().contains("[duo]"), "{error}");
+        assert!(error.to_string().contains("decision.model"), "{error}");
+        assert!(error.to_string().contains("unknown provider"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn duo_model_references_validate_against_user_providers() -> Result<(), ConfigError> {
+        let config = Config::from_str(
+            r#"
+[providers.local]
+base_url = "http://127.0.0.1:11434/v1"
+models = ["qwen"]
+
+[duo]
+enabled = true
+coder_model = "local:qwen"
+planner_model = "local"
+
+[duo.decision]
+enabled = true
+model = "local:qwen"
+"#,
+        )?;
+        assert_eq!(config.duo.coder_model, "local:qwen");
+        assert_eq!(config.duo.planner_model, "local");
+        assert_eq!(config.duo.decision.model.as_deref(), Some("local:qwen"));
+
+        let unknown = Config::from_str(
+            r#"
+[duo]
+planner_model = "ghost:model"
+"#,
+        )
+        .expect_err("an unknown provider is refused");
+        assert!(unknown.to_string().contains("planner_model"), "{unknown}");
+        assert!(
+            unknown.to_string().contains("unknown provider"),
+            "{unknown}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn duo_invalid_limits_and_tasks_are_refused() {
+        let overshare = Config::from_str(
+            r#"
+[duo]
+max_total_tokens = 1000
+max_planner_tokens = 2000
+"#,
+        )
+        .expect_err("the planner cannot hold more than the combined allowance");
+        assert!(
+            overshare.to_string().contains("max_planner_tokens"),
+            "{overshare}"
+        );
+
+        let reserve = Config::from_str(
+            r#"
+[duo]
+max_total_tokens = 1000
+max_planner_tokens = 0
+verification_reserve = 2000
+"#,
+        )
+        .expect_err("the reserve cannot exceed the combined allowance");
+        assert!(
+            reserve.to_string().contains("verification_reserve"),
+            "{reserve}"
+        );
+
+        let task = Config::from_str(
+            r#"
+[duo.decision]
+allowed_tasks = ["decide_everything"]
+"#,
+        )
+        .expect_err("an unknown task is refused");
+        assert!(task.to_string().contains("allowed_tasks"), "{task}");
+        assert!(task.to_string().contains("decide_everything"), "{task}");
+
+        let missing_model =
+            Config::from_str("[duo.decision]\nenabled = true\n").expect_err("needs a model");
+        assert!(
+            missing_model.to_string().contains("decision.model"),
+            "{missing_model}"
+        );
+
+        let empty_model = Config::from_str("[duo.decision]\nmodel = \"  \"\n")
+            .expect_err("an empty model is refused");
+        assert!(
+            empty_model.to_string().contains("decision.model"),
+            "{empty_model}"
+        );
+
+        let timeout = Config::from_str("[duo.decision]\ntimeout_ms = 0\n")
+            .expect_err("a zero timeout is refused");
+        assert!(
+            timeout.to_string().contains("decision.timeout_ms"),
+            "{timeout}"
+        );
+
+        let negative = Config::from_str("[duo]\nmax_total_tokens = -1\n")
+            .expect_err("a negative allowance is refused");
+        assert!(
+            negative.to_string().contains("max_total_tokens"),
+            "{negative}"
+        );
     }
 }

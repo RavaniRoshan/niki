@@ -10,6 +10,18 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Optional decision models: `[duo.decision]` configures a small,
+  stateless, tool-free model that either peer can ask for a bounded routine
+  judgment (deduplicating suggestions, ranking evidence, classifying a
+  question or routing a finding). The router sends only sanitized
+  candidate, label and evidence ids, validates every structured reply
+  against the request — rejecting unknown ids, ungrounded evidence, extra
+  instructions, stale revisions and oversized output — caches by task,
+  input digest, model and policy revision, charges calls to the initiating
+  role inside its own allowance, never routes authorization decisions, and
+  returns control to the peer on abstention, invalid output, timeout or two
+  consecutive failures. It is disabled by default; with routing off both
+  agents work with the ordinary configured model alone.
 - The Duo terminal: `@planner` and `@coder` address either lane from the
   composer, each target keeps its own draft and cursor across switches and
   resizes, and a handoff line records the newest update. `/duo <outcome>`

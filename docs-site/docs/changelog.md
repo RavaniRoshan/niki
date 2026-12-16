@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e892ece5079e577ce15c76c43fd9344d2c3868a2cdad5d960d003173ab060d53
+  source-sha256: cb20d2f95a9fc1f14d4d6d68a90e2204abff98ad9f52564dd4d9864466b6e9fc
 -->
 # Changelog
 
@@ -15,6 +15,18 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Optional decision models: `[duo.decision]` configures a small,
+  stateless, tool-free model that either peer can ask for a bounded routine
+  judgment (deduplicating suggestions, ranking evidence, classifying a
+  question or routing a finding). The router sends only sanitized
+  candidate, label and evidence ids, validates every structured reply
+  against the request — rejecting unknown ids, ungrounded evidence, extra
+  instructions, stale revisions and oversized output — caches by task,
+  input digest, model and policy revision, charges calls to the initiating
+  role inside its own allowance, never routes authorization decisions, and
+  returns control to the peer on abstention, invalid output, timeout or two
+  consecutive failures. It is disabled by default; with routing off both
+  agents work with the ordinary configured model alone.
 - The Duo terminal: `@planner` and `@coder` address either lane from the
   composer, each target keeps its own draft and cursor across switches and
   resizes, and a handoff line records the newest update. `/duo <outcome>`
