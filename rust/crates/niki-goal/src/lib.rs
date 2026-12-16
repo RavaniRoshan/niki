@@ -16,6 +16,10 @@ use std::fmt;
 use niki_provider::StopKind;
 use serde::{Deserialize, Serialize};
 
+pub mod decision;
+
+pub use decision::{Decision, DecisionClass, DecisionLog, DecisionNotice, DecisionSource};
+
 /// One verifiable condition the goal must satisfy before it closes.
 ///
 /// The id is stable text (`C1`, `C2`, …) so decisions and work records can

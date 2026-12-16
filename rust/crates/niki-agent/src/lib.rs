@@ -54,6 +54,7 @@ pub mod environment;
 mod error;
 mod event;
 pub mod history;
+pub mod planner;
 mod steering;
 mod turn;
 
@@ -71,5 +72,9 @@ pub use niki_policy::{
     capability_matrix, class_capability,
 };
 pub use niki_provider::{Message, Provider, Role, StopReason, Usage};
+pub use planner::{
+    CODER_ROLE, PLANNER_FORBIDDEN, PLANNER_ROLE, PLANNER_TOOLS, planner_mode, planner_system,
+    planner_tool_allowed, planner_tool_forbidden,
+};
 pub use steering::Steering;
 pub use turn::{Agent, AgentConfig, DEFAULT_SYSTEM_PROMPT};

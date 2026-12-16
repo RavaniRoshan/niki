@@ -13,12 +13,300 @@
 use std::path::Path;
 
 use niki_agent::RunOutcome;
-use niki_goal::{FAILURE_LIMIT, GoalSpec, Next, TurnKind, TurnResult, parse_unmet};
+use niki_goal::{DecisionLog, FAILURE_LIMIT, GoalSpec, Next, TurnKind, TurnResult, parse_unmet};
 use niki_provider::StopKind;
 use niki_session::SessionId;
 use niki_session::goals::{GoalRecord, GoalState};
 
 use crate::app::Command;
+
+/// A typed message between the two lanes (plan §3, agent-to-agent).
+///
+/// Never a fake user turn: a peer message travels as data the coordinator
+/// holds, is summarized into the recipient's next request boundary, and is
+/// attributed to its origin everywhere it is shown. The envelope is the
+/// durable shape; the delivery is at-least-once and idempotent by event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerMessage {
+    /// The event id that identifies this message across redelivery.
+    pub event_id: String,
+    /// Who sent it.
+    pub from: PeerRole,
+    /// Who it is for.
+    pub to: PeerRole,
+    /// What kind of message it is.
+    pub kind: PeerKind,
+    /// The bounded payload, already validated by the sender's side.
+    pub text: String,
+}
+
+/// Which lane a message belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerRole {
+    /// The writer lane.
+    Coder,
+    /// The read-only lane.
+    Planner,
+}
+
+impl PeerRole {
+    /// The word the record and the screen use.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Coder => niki_agent::CODER_ROLE,
+            Self::Planner => niki_agent::PLANNER_ROLE,
+        }
+    }
+
+    /// The other lane.
+    #[must_use]
+    pub fn other(self) -> Self {
+        match self {
+            Self::Coder => Self::Planner,
+            Self::Planner => Self::Coder,
+        }
+    }
+}
+
+/// What a peer message carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerKind {
+    /// One bounded outcome proposal, linked to a criterion.
+    WorkPropose,
+    /// A missing fact, or the reply to one.
+    PeerAsk,
+    /// The reply to a `PeerAsk`.
+    PeerReply,
+    /// A recommendation published before the first affected commitment.
+    DecisionNotice,
+    /// A short evidence delta delivered at the next request boundary.
+    EvidenceDelta,
+}
+
+impl PeerKind {
+    /// The word the event log carries.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WorkPropose => "work.propose",
+            Self::PeerAsk => "peer.ask",
+            Self::PeerReply => "peer.reply",
+            Self::DecisionNotice => "decision.notice",
+            Self::EvidenceDelta => "evidence.add",
+        }
+    }
+}
+
+/// The shared inbox both lanes read from.
+///
+/// The coordinator owns it; a lane appends with [`PeerInbox::deliver`] and
+/// drains what is addressed to it. Delivery is at-least-once: a drained
+/// message is marked consumed by event id, and a duplicate delivery of an
+/// already-consumed id is dropped.
+#[derive(Debug, Default)]
+pub struct PeerInbox {
+    messages: Vec<PeerMessage>,
+    consumed: Vec<String>,
+}
+
+impl PeerInbox {
+    /// An empty inbox.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Deliver one message. A duplicate event id is dropped.
+    ///
+    /// The sender is stamped by the host, not by the message: a caller
+    /// cannot forge an origin because the inbox is only reachable through
+    /// the coordinator, which knows which lane called.
+    pub fn deliver(&mut self, message: PeerMessage) {
+        if self.consumed.iter().any(|id| id == &message.event_id)
+            || self
+                .messages
+                .iter()
+                .any(|existing| existing.event_id == message.event_id)
+        {
+            return;
+        }
+        self.messages.push(message);
+    }
+
+    /// The messages addressed to `role`, oldest first, marking them consumed.
+    pub fn drain(&mut self, role: PeerRole) -> Vec<PeerMessage> {
+        let mut taken = Vec::new();
+        let mut remaining = Vec::new();
+        for message in self.messages.drain(..) {
+            if message.to == role {
+                self.consumed.push(message.event_id.clone());
+                taken.push(message);
+            } else {
+                remaining.push(message);
+            }
+        }
+        self.messages = remaining;
+        taken
+    }
+
+    /// Whether any message waits for `role`.
+    #[must_use]
+    pub fn has_for(&self, role: PeerRole) -> bool {
+        self.messages.iter().any(|message| message.to == role)
+    }
+
+    /// How many messages wait in total.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+}
+
+/// Build the request-boundary block a lane's next prompt carries.
+///
+/// The plan's "typed data at the request boundary": a delimited, clearly
+/// attributed context block appended to the peer's prompt. Never a fake
+/// user turn — the block names its origin and carries only what the peer
+/// sent.
+#[must_use]
+pub fn peer_block(messages: &[PeerMessage]) -> String {
+    if messages.is_empty() {
+        return String::new();
+    }
+    let mut block = String::from("\n\n--- peer messages (typed; not from the person) ---\n");
+    for message in messages {
+        block.push_str(&format!(
+            "[{} · {} · {}] {}\n",
+            message.from.label(),
+            message.kind.label(),
+            message.event_id,
+            message.text
+        ));
+    }
+    block.push_str("--- end peer messages ---");
+    block
+}
+
+/// Why a lane is asleep (plan §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SleepReason {
+    /// The lane said there is nothing useful left to investigate.
+    NoUsefulWork,
+    /// The person put the lane to sleep; only a wake request ends it.
+    Manual,
+}
+
+impl SleepReason {
+    /// The word the status line and the event log carry.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoUsefulWork => "no useful work",
+            Self::Manual => "sleeping by request",
+        }
+    }
+}
+
+/// The Planner lane's runtime state.
+///
+/// The planner is proactive: when eligible it picks a material uncertainty,
+/// looks for an existing answer first, and publishes a recommendation or an
+/// evidence delta. Sleep is the plan's brake — a sleeping lane makes zero
+/// model calls, wakes once on a matching event, and a manual sleep persists
+/// until the person asks for a wake. The planner never blocks the Coder:
+/// every method here is advisory to the writer lane.
+#[derive(Debug, Default)]
+pub struct PlannerLane {
+    /// The planner's own recommendation log, keyed by decision id.
+    decisions: DecisionLog,
+    /// The sleep state: `None` means awake.
+    sleep: Option<SleepReason>,
+    /// Consecutive turns with no new finding (the plan's loop brakes).
+    idle_turns: u32,
+    /// The goal's outcome and criteria the planner investigates for.
+    goal: Option<GoalSpec>,
+}
+
+impl PlannerLane {
+    /// A planner for `goal`, awake.
+    #[must_use]
+    pub fn new(goal: Option<GoalSpec>) -> Self {
+        Self {
+            decisions: DecisionLog::new(),
+            sleep: None,
+            idle_turns: 0,
+            goal,
+        }
+    }
+
+    /// Whether the planner may take a model call right now.
+    #[must_use]
+    pub fn eligible(&self) -> bool {
+        self.sleep.is_none() && self.goal.is_some()
+    }
+
+    /// Whether the lane is asleep, and why.
+    #[must_use]
+    pub fn sleep_reason(&self) -> Option<SleepReason> {
+        self.sleep.clone()
+    }
+
+    /// Put the lane to sleep. A manual sleep persists until a wake request.
+    pub fn sleep(&mut self, reason: SleepReason) {
+        self.sleep = Some(reason);
+    }
+
+    /// Wake the lane.
+    ///
+    /// A manual sleep ends only when the person asks for it (`manual`);
+    /// a no-work sleep ends on any wake, which is the "matching new event"
+    /// the plan's sleep rule names.
+    pub fn wake(&mut self, manual: bool) {
+        match self.sleep.as_ref() {
+            Some(SleepReason::Manual) if !manual => {}
+            _ => self.sleep = None,
+        }
+    }
+
+    /// Record one investigation turn's outcome.
+    ///
+    /// A turn that produced a decision resets the idle counter; two
+    /// consecutive turns with no new evidence put the line to sleep.
+    pub fn record_turn(&mut self, produced: bool) {
+        if produced {
+            self.idle_turns = 0;
+            return;
+        }
+        self.idle_turns += 1;
+        if self.idle_turns >= 2 {
+            self.sleep(SleepReason::NoUsefulWork);
+        }
+    }
+
+    /// The planner's decision log.
+    #[must_use]
+    pub fn decisions(&self) -> &DecisionLog {
+        &self.decisions
+    }
+
+    /// The decision log, mutable: the host records proposals into it.
+    pub fn decisions_mut(&mut self) -> &mut DecisionLog {
+        &mut self.decisions
+    }
+
+    /// The goal the planner investigates for, when set.
+    #[must_use]
+    pub fn goal(&self) -> Option<&GoalSpec> {
+        self.goal.as_ref()
+    }
+}
 
 /// Why the coordinator is not driving a goal right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,5 +708,88 @@ mod tests {
         coordinator.start(None, None, "x\nC1: y").expect("start");
         coordinator.stop(None);
         assert!(!coordinator.active());
+    }
+
+    #[test]
+    fn peer_messages_deliver_once_and_drain_by_role() {
+        let mut inbox = PeerInbox::new();
+        let message = PeerMessage {
+            event_id: "e1".to_owned(),
+            from: PeerRole::Planner,
+            to: PeerRole::Coder,
+            kind: PeerKind::WorkPropose,
+            text: "reject invalid files before committing".to_owned(),
+        };
+        inbox.deliver(message.clone());
+        // A redelivery of the same event id is dropped.
+        inbox.deliver(message);
+        assert_eq!(inbox.len(), 1);
+        let taken = inbox.drain(PeerRole::Coder);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].from, PeerRole::Planner);
+        assert!(inbox.is_empty());
+        // Nothing waits for the planner.
+        assert!(!inbox.has_for(PeerRole::Planner));
+    }
+
+    #[test]
+    fn peer_block_names_the_origin() {
+        let messages = vec![PeerMessage {
+            event_id: "e2".to_owned(),
+            from: PeerRole::Planner,
+            to: PeerRole::Coder,
+            kind: PeerKind::DecisionNotice,
+            text: "keep the atomic import".to_owned(),
+        }];
+        let block = peer_block(&messages);
+        assert!(block.contains("planner · decision.notice · e2"));
+        assert!(block.contains("keep the atomic import"));
+        assert!(block.contains("not from the person"));
+        assert!(peer_block(&[]).is_empty());
+    }
+
+    #[test]
+    fn planner_sleep_brakes_after_two_idle_turns() {
+        let mut lane = PlannerLane::new(Some(GoalSpec::parse("x\nC1: y")));
+        assert!(lane.eligible());
+        lane.record_turn(false);
+        assert!(lane.eligible(), "one idle turn is not the brake");
+        lane.record_turn(false);
+        assert_eq!(lane.sleep_reason(), Some(SleepReason::NoUsefulWork));
+        assert!(!lane.eligible());
+    }
+
+    #[test]
+    fn a_producing_turn_resets_the_brake_and_a_wake_ends_sleep() {
+        let mut lane = PlannerLane::new(Some(GoalSpec::parse("x\nC1: y")));
+        lane.record_turn(false);
+        lane.record_turn(true);
+        assert!(lane.eligible());
+        lane.sleep(SleepReason::NoUsefulWork);
+        lane.wake(false);
+        assert!(lane.eligible(), "an event wake ends a no-work sleep");
+    }
+
+    #[test]
+    fn manual_sleep_persists_until_an_explicit_wake() {
+        let mut lane = PlannerLane::new(Some(GoalSpec::parse("x\nC1: y")));
+        lane.sleep(SleepReason::Manual);
+        lane.wake(false);
+        assert_eq!(lane.sleep_reason(), Some(SleepReason::Manual));
+        lane.wake(true);
+        assert!(lane.eligible());
+    }
+
+    #[test]
+    fn a_lane_without_a_goal_never_takes_model_calls() {
+        let lane = PlannerLane::new(None);
+        assert!(!lane.eligible());
+    }
+
+    #[test]
+    fn role_labels_match_the_agent_crate() {
+        assert_eq!(PeerRole::Coder.label(), "coder");
+        assert_eq!(PeerRole::Planner.label(), "planner");
+        assert_eq!(PeerRole::Coder.other(), PeerRole::Planner);
     }
 }

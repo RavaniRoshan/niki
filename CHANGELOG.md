@@ -10,6 +10,23 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- The Duo planning half: a decision policy, a restricted planner role and
+  typed peer messages. Decisions are classified (routine, meaningful,
+  architecture, authority) and carry an authorized default; on silence a
+  reversible class applies its default and records the choice as
+  `auto_default`, while an authority class never executes without a real
+  answer — a notice with rationale and change window publishes before the
+  first affected commitment. The planner role is read-only by
+  construction: its registry is the evidence tools only, every mutating,
+  shell, delegation and web tool is refused by name at dispatch, and the
+  role cannot be widened by model output or session state. Peer messages
+  travel as typed, attributed envelopes (work proposals, asks, replies,
+  decision notices, evidence deltas) delivered once per event id and
+  rendered at the recipient's next request boundary as a marked block —
+  never as a user turn. The planner sleeps when nothing useful is left
+  (two idle turns stop a line), a manual sleep persists until an explicit
+  wake, and a sleeping lane makes zero model calls. All of it is
+  exercised without a provider against scripted fixtures.
 - `/goal <outcome>` runs a bounded goal inside the session. Lines shaped
   `C1: what must be true` under the outcome are its criteria; the turn
   report ends each turn with an `unmet:` line, and the session keeps

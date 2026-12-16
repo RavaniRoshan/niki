@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 3facfe04c87bd54c4ae95d8c63540de080d6c536b9ec8264ae3c5b68f8e9d2cc
+  source-sha256: e9199fd226bc1fe67fc68166c11216348d1364889d9df070443ff508686de87e
 -->
 # Changelog
 
@@ -15,6 +15,23 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- The Duo planning half: a decision policy, a restricted planner role and
+  typed peer messages. Decisions are classified (routine, meaningful,
+  architecture, authority) and carry an authorized default; on silence a
+  reversible class applies its default and records the choice as
+  `auto_default`, while an authority class never executes without a real
+  answer — a notice with rationale and change window publishes before the
+  first affected commitment. The planner role is read-only by
+  construction: its registry is the evidence tools only, every mutating,
+  shell, delegation and web tool is refused by name at dispatch, and the
+  role cannot be widened by model output or session state. Peer messages
+  travel as typed, attributed envelopes (work proposals, asks, replies,
+  decision notices, evidence deltas) delivered once per event id and
+  rendered at the recipient's next request boundary as a marked block —
+  never as a user turn. The planner sleeps when nothing useful is left
+  (two idle turns stop a line), a manual sleep persists until an explicit
+  wake, and a sleeping lane makes zero model calls. All of it is
+  exercised without a provider against scripted fixtures.
 - `/goal <outcome>` runs a bounded goal inside the session. Lines shaped
   `C1: what must be true` under the outcome are its criteria; the turn
   report ends each turn with an `unmet:` line, and the session keeps
