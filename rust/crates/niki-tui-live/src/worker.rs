@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
@@ -205,6 +206,9 @@ pub struct WorkerHandle {
     /// screen so `/ps` and `/stop` work while a turn is in flight.
     processes: Arc<Processes>,
     model: String,
+    /// Flipped when the worker thread stops serving requests, so admission can
+    /// tell a dead worker from a busy one before sending work nowhere.
+    alive: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for WorkerHandle {
@@ -399,8 +403,21 @@ impl WorkerHandle {
         let thread_steering = steering.clone();
         let processes = Arc::new(Processes::new());
         let thread_processes = Arc::clone(&processes);
+        // Flipped when the thread exits, however it exits; admission reads it
+        // so a submit to a dead worker reports instead of vanishing.
+        let alive = Arc::new(AtomicBool::new(true));
+        let thread_alive = Arc::clone(&alive);
 
         thread::spawn(move || {
+            struct AliveGuard(Arc<AtomicBool>);
+
+            impl Drop for AliveGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+
+            let _alive = AliveGuard(thread_alive);
             let asker: Arc<dyn Asker + Send + Sync> = Arc::new(ScreenAsker {
                 events: event_tx.clone(),
             });
@@ -611,6 +628,7 @@ impl WorkerHandle {
             steering,
             processes,
             model: model_label,
+            alive,
         }
     }
 
@@ -618,6 +636,16 @@ impl WorkerHandle {
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Whether the worker thread still serves requests.
+    ///
+    /// False once the thread has exited — through `Stop`, a failed runtime
+    /// build, or a panic — so callers can tell "busy" from "gone" before they
+    /// send work that would otherwise be dropped without a trace.
+    #[must_use]
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
     }
 
     /// The background shell work this session started.
@@ -770,6 +798,14 @@ impl WorkerHandle {
     /// Stop the running turn; the transcript it already produced is kept.
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    /// Ask the worker thread to stop serving requests.
+    ///
+    /// The thread exits its loop at the next request boundary; its events
+    /// already queued stay readable until the handle is dropped.
+    pub fn shutdown(&self) {
+        let _ = self.requests.send(Request::Stop);
     }
 
     /// Take the next message, if one has arrived.

@@ -10,11 +10,11 @@ description = "The task tool: delegate one self-contained job to a child agent"
 [dependencies]
 futures-util.workspace = true
 niki-agent = { path = "../niki-agent" }
+niki-provider = { path = "../niki-provider" }
 niki-tools = { path = "../niki-tools" }
 serde_json.workspace = true
 
 [dev-dependencies]
 niki-hooks = { path = "../niki-hooks" }
-niki-provider = { path = "../niki-provider" }
 tempfile.workspace = true
 tokio.workspace = true

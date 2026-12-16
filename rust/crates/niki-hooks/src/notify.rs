@@ -142,7 +142,11 @@ impl Notify {
                     return;
                 }
             };
-            let spawned = Command::new(&self.program)
+            // The notify body is user data; a credential variable is not part
+            // of that contract, so the child gets the filtered environment.
+            let mut spawned = Command::new(&self.program);
+            niki_exec::filter_host_env(&mut spawned);
+            let spawned = spawned
                 .args(&self.args)
                 .current_dir(turn.cwd)
                 .stdin(Stdio::from(input))

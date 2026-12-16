@@ -9,7 +9,7 @@ claim here is covered by a `TestBackend` buffer test in
 ## The screen
 
 ```text
-  >_ NIKI AGENT (v2.10.0)
+  >_ NIKI AGENT (v2.11.0-beta.1)
      ~/project
 
   To get started, describe a task or try one of these commands:
@@ -22,7 +22,7 @@ claim here is covered by a `TestBackend` buffer test in
 
 ──────────────────────────────────────────────────────────────────────────
 › Ask Niki to do anything
-ollama:test-model · manual · idle · ~/project
+ollama:test-model · auto · idle · ~/project
 / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
 ```
 
@@ -89,6 +89,12 @@ The branch field appears only inside a repository, and never for a detached
 HEAD. While a turn waits for an answer the state field carries the spinner; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
+
+The approval-mode field always shows the effective mode. New sessions start in
+guarded Auto and print a one-time migration notice; `/manual` (or Shift+Tab)
+overrides it at any time. A mode you pin is stored with the session view and
+restored when the session is resumed, narrowed to any configured or project cap
+in force, and a cap refuses an attempt to elevate it with a notice.
 
 Line two carries both halves of what is left:
 
@@ -255,10 +261,12 @@ answering happens only in that view, exactly once. At most
 `max_live_sessions` sessions run at once (two by default, four at most).
 Two write-capable sessions rooted at the same directory never run turns at
 the same time: the second submit waits, visibly, until the first finishes;
-a read-only session (`--read-only`) is exempt because its tools cannot write.
-Quitting stops and saves every live view. A session under another root is
-still opened with `niki --root <path>`, never by silently changing roots
-under a live worker.
+a read-only session (`--read-only`) is exempt from the wait because its file
+tools cannot write — its shell commands still follow `--mode` and
+`--allow`, so a read-only session that also wants no shell writes needs
+`--mode manual` with a narrow allow-list. Quitting stops and saves every
+live view. A session under another root is still opened with
+`niki --root <path>`, never by silently changing roots under a live worker.
 
 The pinned hunk is the return point: `restore_workspace` matches its
 fingerprint against the freshly collected bytes, so a hunk that moved shows
@@ -348,9 +356,14 @@ journal call id, and the edit serial it finished at. The newest 120 lines or
 16 KiB of output are kept, with `[... earlier output omitted]` when more was
 produced. A file mutation after the check makes the badge read `stale` and the
 detail says which edit serial it belongs to; the record stays visible instead
-of being deleted or presented as current evidence. Only edits this process
-observed can mark a check stale; an external edit is not watched in this
-release, and the pane never claims otherwise.
+of being deleted or presented as current evidence. The check also records a
+digest of `git HEAD` and `git status` for its working directory. Edits this
+process observed move the edit serial; an external edit or a branch switch
+moves the digest instead, and a pane header then says the tree changed since a
+check ran and asks for a rerun before the result is trusted. A check whose
+working directory is outside a repository records no digest and reads
+`unverified` — nothing can compare its inputs, so a bare exit is never claimed
+as proof.
 
 `F9` writes the selected check into the draft as
 `[check exited 0: cargo test in /work]` followed by the bounded output, so a
@@ -484,6 +497,27 @@ the footer. The row's height is reserved whether or not anything is attached,
 so sending a prompt does not move the composer down; with nothing attached it
 is zero rows. A chip in the draft — `[image #1: shot.png]` — is where that image
 sits in the text, and `Backspace` over the chip drops it from both.
+
+## Effective capabilities
+
+The status card carries a `capabilities` row, derived from the same policy the
+gate enforces — the approval mode, the shell allow-list and `--read-only` — so
+what it shows is what a call meets:
+
+```text
+capabilities: reads allowed · edits asks · commands asks · network asks ·
+              integrations asks · questions allowed
+```
+
+`--read-only` shows `edits denied` and the write tools are also absent from
+the requests the model receives: a tool the policy refuses is never offered
+for discovery. A headless run reports the same map in the `capabilities` key
+of `--output-format json`. The classes are the trust documentation's: reads
+(`read_file`, `list_dir`, `grep`, `glob`), edits (`write_file`, `edit_file`),
+commands (the shell, user-issued `!` lines follow the same allow-list),
+network (`web_fetch`, `web_search`), integrations (MCP tools) and questions
+(`request_user_input`). A shell command the allow-list names runs without
+asking; the row always reports the per-class default.
 
 ## The key overlay
 

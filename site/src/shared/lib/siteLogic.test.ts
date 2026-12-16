@@ -11,10 +11,16 @@ import {
   getStageScrollProgress,
   isLightNavbarZone,
   isNavbarAttached,
+  isPrerelease,
   resolveColorMode,
   validateDemoForm,
   validateEmail,
 } from './siteLogic';
+
+test('isPrerelease flags hyphenated beta versions only', () => {
+  assert.equal(isPrerelease('2.11.0-beta.1'), true);
+  assert.equal(isPrerelease('2.10.0'), false);
+});
 
 test('validateEmail rejects empty or malformed addresses and accepts valid emails', () => {
   assert.equal(validateEmail('').valid, false);

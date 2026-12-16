@@ -54,6 +54,7 @@ pub mod environment;
 mod error;
 mod event;
 pub mod history;
+pub mod planner;
 mod steering;
 mod turn;
 
@@ -64,9 +65,16 @@ pub use context::{
     Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, estimate_tokens,
 };
 pub use error::AgentError;
-pub use event::{AgentEvent, RunOutcome};
+pub use event::{AgentEvent, BlockedAction, RunOutcome};
 pub use history::ReplayReport;
-pub use niki_policy::{AllowList, Decision, Mode, WriteAccess};
+pub use niki_policy::{
+    ActionClass, AllowList, Capability, Decision, Mode, WriteAccess, capability_for,
+    capability_matrix, class_capability,
+};
 pub use niki_provider::{Message, Provider, Role, StopReason, Usage};
+pub use planner::{
+    CODER_ROLE, PLANNER_FORBIDDEN, PLANNER_ROLE, PLANNER_TOOLS, planner_mode, planner_system,
+    planner_tool_allowed, planner_tool_forbidden,
+};
 pub use steering::Steering;
 pub use turn::{Agent, AgentConfig, DEFAULT_SYSTEM_PROMPT};

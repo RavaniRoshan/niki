@@ -44,7 +44,7 @@ where
         Arc::from(factory),
         connection.clone(),
         store,
-        options.default_mode,
+        options,
     ));
 
     let mut requests = JoinSet::new();

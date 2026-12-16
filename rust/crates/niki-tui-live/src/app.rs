@@ -20,9 +20,9 @@ use niki_config::{Config, Protocol};
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::{Image, Message};
 use niki_render::{DiffTheme, Glyphs};
-use niki_session::{SavedImage, SessionId, SessionStore, Summary};
+use niki_session::{SavedImage, SessionId, SessionStore, Summary, TurnRow};
 use niki_skills::SkillCatalog;
-use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, Processes, StopOutcome};
+use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, ProcessState, Processes, StopOutcome};
 use niki_tui::{Action, Keymap, chord_label};
 use niki_tui_modals::{
     ApprovalModal, ConnectModal, ConnectRequest, DraftEntry, DraftPicker, HelpOverlay, Modal,
@@ -38,7 +38,7 @@ use crate::change::{self, Anchor, ChangeSet, EditRecord, Scope};
 use crate::checks::{self, CheckRecord};
 use crate::completion::Completion;
 use crate::composer::Composer;
-use crate::diagnostics::FrameStats;
+use crate::diagnostics::{FrameStats, TurnTiming, peak_rss_kib};
 use crate::diff_source::{self, DiffSection};
 use crate::history::History;
 use crate::motion;
@@ -122,6 +122,8 @@ struct WorkspaceSnapshot {
     inspector_tabs: Vec<String>,
     active_inspector_tab: usize,
     rail_mode: RailMode,
+    /// The approval mode the person pinned, restored with the session.
+    pinned_mode: Option<Mode>,
 }
 
 /// The display state a session reopens with, and the facts resume reports.
@@ -186,6 +188,10 @@ impl SavedView {
             .get("expanded")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        let pinned_mode = value
+            .get("pinned_mode")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Mode::parse);
         // Layout fields are additive: a view saved before they existed opens
         // with the defaults a fresh workspace uses, and the stored `v` stays
         // 1 so an older binary can still read the fields it knows.
@@ -301,6 +307,7 @@ impl SavedView {
                 max_conversation_width,
                 inspector_tabs,
                 active_inspector_tab,
+                pinned_mode,
             },
             check,
             revision: value
@@ -363,6 +370,7 @@ impl SavedView {
             "inspector_tabs": snapshot.inspector_tabs,
             "active_inspector_tab": snapshot.active_inspector_tab,
             "rail_mode": snapshot.rail_mode.name(),
+            "pinned_mode": snapshot.pinned_mode.map(Mode::label),
             "check": self.check.as_ref().map(|(command, word)| serde_json::json!({
                 "command": command,
                 "word": word,
@@ -378,7 +386,7 @@ impl SavedView {
 /// The value is compared across restarts to say whether the tree moved while
 /// Niki was closed. A non-repository, or a host without `git`, yields `None`
 /// and the resume line stays silent rather than guessing.
-fn tree_stamp(root: &str) -> Option<String> {
+pub(crate) fn tree_stamp(root: &str) -> Option<String> {
     let head = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
@@ -411,6 +419,30 @@ pub struct McpServerInfo {
     pub tools: usize,
     /// Why the server is not usable, when it is not.
     pub error: Option<String>,
+}
+
+/// One probe of the tree, as the checks and review panes read it.
+#[derive(Debug, Clone)]
+pub(crate) struct TreeProbe {
+    /// The digest, or `None` when there is nothing to digest: the working
+    /// directory is not inside a repository, or the host has no `git`.
+    pub(crate) digest: Option<String>,
+    /// When the probe ran, so the refresh stays throttled.
+    pub(crate) taken: Instant,
+}
+
+/// The verdict the checks and review panes show against the tree as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TreeVerdict {
+    /// No check has been recorded, so there is nothing to invalidate.
+    #[default]
+    Nothing,
+    /// At least one check is unverifiable against the tree as it stands.
+    Unverifiable,
+    /// Every check is unverifiable or moved: the pane shows the stale note.
+    Stale,
+    /// Every recorded check's digest matches the tree as it stands.
+    Current,
 }
 
 /// What a session starts with.
@@ -466,6 +498,9 @@ pub enum Command {
         history: Vec<Message>,
         /// Stored rows to replay into its transcript, for a snapshot.
         stored: Vec<niki_session::Message>,
+        /// What the rebuild lost in the snapshot, so the side view warns
+        /// exactly as a reloaded view does.
+        report: niki_agent::ReplayReport,
         /// Evidence text to show as the first side-session row, when shared.
         evidence: Option<String>,
         /// What the side session's notice line calls its context.
@@ -638,6 +673,15 @@ pub struct App {
     usage: CommandUsage,
     /// Prompts typed while a turn was running, oldest first.
     queued: VecDeque<String>,
+    /// The session's goal coordinator: one active goal, continuation after
+    /// every finished turn. Absent activity means no goal and no hooks.
+    goal: crate::duo::GoalCoordinator,
+    /// The dual-lane terminal state: composer target, per-target drafts and
+    /// the newest handoff line. Filled by the `@planner`/`@coder` grammar.
+    duo_terminal: crate::duo::DuoTerminal,
+    /// The planner lane's runtime state: decisions, sleep and the goal it
+    /// investigates for. Inert (asleep, no goal) until `/duo` enables it.
+    planner: crate::duo::PlannerLane,
     /// Shell allow-list the live mode consults for a `!` line.
     allow: AllowList,
     /// Programs allowed for the rest of this session by the approval dialog.
@@ -701,6 +745,15 @@ pub struct App {
     /// How many file mutations this session has applied. A check that finished
     /// before the current value is stale.
     edit_serial: u64,
+    /// The tree digest as the last throttled poll saw it, with the time it
+    /// was taken. `None` is a real probe answer: outside a repository, or a
+    /// host without `git`. The checks and review panes read this instead of
+    /// running `git` per frame; the run loop refreshes it at most once a
+    /// second.
+    tree_now: Option<TreeProbe>,
+    /// The last computed tree verdict per check set, so a pane redraw costs
+    /// no recomputation and no `git` run.
+    tree_verdict: TreeVerdict,
     /// The command a shell call in flight named, so a dispatch failure can be
     /// recorded with the command it never ran.
     pending_check: Option<(String, PathBuf)>,
@@ -728,6 +781,17 @@ pub struct App {
     pub(crate) workspace: WorkspaceState,
     /// What each session had selected and pinned when the person left it.
     workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// The approval mode the person pinned with `/manual`, `/auto`, `/yolo`
+    /// or Shift+Tab, restored with a saved session.
+    pinned_mode: Option<Mode>,
+    /// The mode policy caps this session at, when a configured or project
+    /// restriction sets one.
+    mode_cap: Option<Mode>,
+    /// Whether a restored session's pinned mode applies; off when the person
+    /// named a mode explicitly for this run.
+    restore_mode_pin: bool,
+    /// A mode restored for the next turn, handed to the worker after a switch.
+    pending_mode: Option<Mode>,
     /// A splitter the pointer or F2 is resizing, with the sizes it started
     /// from so Esc can put them back. Transient UI state: never saved.
     resize_capture: Option<ResizeCapture>,
@@ -755,6 +819,8 @@ pub struct App {
     preview_screenshot: Option<niki_preview::Screenshot>,
     previous_screenshot: Option<niki_preview::Screenshot>,
     shot_serial: u64,
+    /// Where the running or newest turn's wall time went, for `/debug`.
+    timing: TurnTiming,
 }
 
 /// One reference attached to the draft, as the receipt lists it.
@@ -857,6 +923,9 @@ impl App {
             history: History::default(),
             usage: CommandUsage::default(),
             queued: VecDeque::new(),
+            goal: crate::duo::GoalCoordinator::new(),
+            duo_terminal: crate::duo::DuoTerminal::new(),
+            planner: crate::duo::PlannerLane::new(None),
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
             approver: false,
@@ -883,6 +952,8 @@ impl App {
             checks: Vec::new(),
             next_check_id: 0,
             edit_serial: 0,
+            tree_now: None,
+            tree_verdict: TreeVerdict::Nothing,
             pending_check: None,
             changes: None,
             diff_job: None,
@@ -897,6 +968,10 @@ impl App {
             viewport: (80, 24),
             workspace: WorkspaceState::default(),
             workspace_memory: BTreeMap::new(),
+            pinned_mode: None,
+            mode_cap: None,
+            restore_mode_pin: true,
+            pending_mode: None,
             resize_capture: None,
             file_search: false,
             rail_filtering: false,
@@ -910,6 +985,7 @@ impl App {
             preview_screenshot: None,
             previous_screenshot: None,
             shot_serial: 0,
+            timing: TurnTiming::default(),
             transcript_cache: crate::ui::TranscriptCache::default(),
             hit: HitAreas::default(),
         }
@@ -934,6 +1010,29 @@ impl App {
     /// Offer these models to the model picker.
     pub fn set_models(&mut self, models: ModelPicker) {
         self.models = models;
+    }
+
+    /// Cap this session's approval mode; a user change can narrow it, never
+    /// elevate it above the cap.
+    pub fn set_mode_cap(&mut self, cap: Option<Mode>) {
+        self.mode_cap = cap;
+    }
+
+    /// Whether a resumed session restores the mode the person pinned in it.
+    pub fn set_restore_mode_pin(&mut self, restore: bool) {
+        self.restore_mode_pin = restore;
+    }
+
+    /// Take the mode restored for a switched session, so the host can apply
+    /// it to that session's worker.
+    pub fn take_pending_mode(&mut self) -> Option<Mode> {
+        self.pending_mode.take()
+    }
+
+    /// Narrow `mode` to this session's cap, when one is set.
+    pub(super) fn constrain_mode(&self, mode: Mode) -> Mode {
+        self.mode_cap
+            .map_or(mode, |cap| niki_policy::strictest(mode, cap))
     }
 
     /// Remember the configuration and the file it came from, which `/connect`
@@ -996,6 +1095,20 @@ impl App {
         self.processes = Some(processes);
     }
 
+    /// Whether any background process this session started is still running.
+    ///
+    /// Such a process owns the workspace for its lifetime, so another
+    /// same-root writer waits for it as it would for a running turn.
+    #[must_use]
+    pub fn has_running_processes(&self) -> bool {
+        self.processes.as_ref().is_some_and(|processes| {
+            processes
+                .list()
+                .iter()
+                .any(|info| info.state == ProcessState::Running)
+        })
+    }
+
     /// Record that this session refuses every file-tool write.
     ///
     /// The status line names it, so the person can see the switch is on.
@@ -1032,6 +1145,13 @@ impl App {
         self.takes
             .as_ref()
             .is_some_and(crate::takes::TakeSet::running)
+    }
+
+    /// Whether any document load is still in flight, so the loop wakes for
+    /// its answer instead of sleeping a full idle period between keystrokes.
+    #[must_use]
+    pub fn files_loading(&self) -> bool {
+        !self.file_jobs.is_empty()
     }
 
     /// Report takes that finished since the last poll; `true` when one did.
@@ -1827,6 +1947,7 @@ impl App {
                 let lit = !self.motion.allows_spinner() || (self.spinner / 5).is_multiple_of(2);
                 ("needs you", Some(if lit { on } else { off }))
             }
+            TurnState::Incomplete => ("incomplete", None),
             TurnState::Cancelled => ("cancelled", None),
             TurnState::Failed => ("failed", None),
         };
@@ -2142,7 +2263,15 @@ impl App {
                 None
             }
             Action::ToggleAutoApprove => {
-                let mode = self.status.mode.cycle();
+                let requested = self.status.mode.cycle();
+                let mode = self.constrain_mode(requested);
+                if mode != requested {
+                    self.transcript.push_notice(format!(
+                        "approval mode is capped at {} by policy",
+                        mode.label()
+                    ));
+                }
+                self.pinned_mode = Some(mode);
                 self.status.mode = mode;
                 Some(Command::Mode(mode))
             }
@@ -2396,6 +2525,7 @@ impl App {
             StatusField::new("session file", self.session_file_label()),
             StatusField::new("workspace", self.status.cwd.clone()),
             StatusField::new("execution", self.execution_label()),
+            StatusField::new("capabilities", self.capabilities_label()),
             StatusField::new("tokens", self.tokens_label()),
             StatusField::new("skills", self.skills.list().len().to_string()),
         ];
@@ -2418,6 +2548,22 @@ impl App {
                 "restricted shell (hooks and MCP servers stay on the host)".to_owned()
             }
         }
+    }
+
+    /// The effective capability per action class, from the policy in force.
+    ///
+    /// The same matrix the gate enforces, so what the card says is what a call
+    /// meets: `reads allowed · edits asks · commands asks · network asks ·
+    /// integrations asks · questions allowed`, with read-only shown as
+    /// `denied`.
+    fn capabilities_label(&self) -> String {
+        let matrix =
+            niki_policy::capability_matrix(self.status.mode, self.status.writes, &self.allow);
+        niki_policy::ActionClass::all()
+            .iter()
+            .map(|class| format!("{} {}", class.label(), matrix[class].label()))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn session_label(&self) -> String {
@@ -2998,6 +3144,18 @@ impl App {
 
     /// Fold one event from the running turn into the screen.
     pub fn apply(&mut self, event: AgentEvent) {
+        // Coarse turn timings only: which class of thing happened first and
+        // how long the shell processes said they took. No content is kept.
+        match &event {
+            AgentEvent::Text(_) => self.timing.provider_first(),
+            AgentEvent::ToolStart { .. } => self.timing.provider_first(),
+            AgentEvent::Usage(_) => self.timing.provider_first(),
+            AgentEvent::ToolEnd {
+                execution: Some(outcome),
+                ..
+            } => self.timing.tool(Duration::from_millis(outcome.duration_ms)),
+            _ => {}
+        }
         match event {
             AgentEvent::Text(delta) => {
                 self.transcript.push_assistant(&delta);
@@ -3138,6 +3296,16 @@ impl App {
         let id = self.next_check_id;
         self.next_check_id = self.next_check_id.saturating_add(1);
         let call = call_id.unwrap_or_default().to_owned();
+        // A check's proof binds to the tree it ran against: record the digest
+        // now, and every later read compares against it. Outside a repository
+        // the digest is `None` and the check reads unverified. The probe is
+        // also the cache seed, so the pane's first draw costs no new `git` run.
+        let digest = tree_stamp(&self.status.cwd);
+        self.tree_now = Some(TreeProbe {
+            digest: digest.clone(),
+            taken: Instant::now(),
+        });
+        let digest = digest.as_deref();
         if let Some(outcome) = execution {
             self.checks.push(CheckRecord::from_outcome(
                 id,
@@ -3145,8 +3313,10 @@ impl App {
                 outcome,
                 output,
                 self.edit_serial,
+                digest.map(str::to_owned),
             ));
             self.pending_check = None;
+            self.tree_verdict = self.tree_verdict_now();
             return;
         }
         let pending = self.pending_check.take();
@@ -3160,7 +3330,9 @@ impl App {
                 cwd,
                 output,
                 self.edit_serial,
+                digest.map(str::to_owned),
             ));
+            self.tree_verdict = self.tree_verdict_now();
         }
     }
 
@@ -3217,6 +3389,10 @@ impl App {
                 self.status.turn = TurnState::Cancelled;
                 self.closing_line(TurnResult::Stopped, elapsed, Some(outcome), None)
             }
+            Ok(outcome) if outcome.stop.kind().is_incomplete() => {
+                self.status.turn = TurnState::Incomplete;
+                self.closing_line(TurnResult::Incomplete, elapsed, Some(outcome), None)
+            }
             Ok(outcome) => {
                 self.status.turn = TurnState::Idle;
                 self.closing_line(TurnResult::Done, elapsed, Some(outcome), None)
@@ -3237,10 +3413,20 @@ impl App {
             self.finish_journal(&result);
         }
         self.persist_turn();
-        if self.status.turn == TurnState::Idle
-            && let Some(prompt) = self.queued.pop_front()
-        {
-            return Some(self.begin_turn(prompt, Vec::new()));
+        // A queued prompt starts itself only after a turn that finished on its
+        // own terms; a limited, stopped or failed turn leaves it for the
+        // person to send. A goal's continuation rides the same rule: the
+        // coordinator decides after the queued prompt has had its turn.
+        if self.status.turn == TurnState::Idle {
+            if let Some(prompt) = self.queued.pop_front() {
+                return Some(self.begin_turn(prompt, Vec::new()));
+            }
+            if self.goal.active() {
+                let command = self.goal.on_turn_finished(self.sessions.as_ref(), &result);
+                if let Some(Command::Submit(prompt)) = command {
+                    return Some(self.begin_turn(prompt, Vec::new()));
+                }
+            }
         }
         None
     }
@@ -3429,6 +3615,28 @@ impl App {
             let text = self.adopt_completion(&text);
             return self.slash(&text);
         }
+        // A leading `@planner` addresses the read-only lane as typed peer
+        // data; it never steers the coder's running turn. `@coder` drops
+        // the token and continues below, so an explicit address and a bare
+        // line reach the writer the same way.
+        let (target, text) = {
+            let (target, rest) = crate::duo::ComposeTarget::parse_prefix(&text);
+            (target.unwrap_or(self.duo_terminal.target), rest.to_owned())
+        };
+        if text.is_empty() {
+            return None;
+        }
+        if target == crate::duo::ComposeTarget::Planner {
+            self.history.record(&text);
+            self.transcript.push_user(format!("@planner {text}"));
+            self.scroll.reset();
+            self.transcript.push_notice(
+                "the planner lane is not running yet; start it with /duo <outcome> to \
+                 deliver this message",
+            );
+            self.composer.clear();
+            return None;
+        }
         if self.status.turn.is_busy() {
             if self.has_attached(&text) {
                 self.transcript.push_notice(
@@ -3544,7 +3752,7 @@ impl App {
             Decision::Ask => {
                 let message = format!(
                     "refused: `{command}` needs approval and this run has nobody to ask \
-                     (mode: {}). Set the mode to auto, add the command to the allow-list, \
+                     (mode: {}). Set the mode to yolo, add the command to the allow-list, \
                      or run it yourself.",
                     self.status.mode.label()
                 );
@@ -3596,6 +3804,7 @@ impl App {
         self.images.clear();
         self.last_escape = None;
         self.turn_start = Some(self.transcript.rows().len());
+        self.timing = TurnTiming::start();
         self.turn_files.clear();
         self.pending_file = None;
         self.turn_edits.clear();
@@ -3669,7 +3878,7 @@ impl App {
         self.journal_cancelled_calls();
         let reason = match result {
             Ok(outcome) if is_cancelled(&outcome.stop) => "cancelled",
-            Ok(_) => "end_turn",
+            Ok(outcome) => outcome.stop.kind().label(),
             Err(_) => "error",
         };
         let steps = result.as_ref().ok().map_or(0, |outcome| outcome.steps);

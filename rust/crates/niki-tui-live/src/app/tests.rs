@@ -110,6 +110,7 @@ fn a_recipe_saves_the_draft_and_the_last_check() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     let draft = "shorten this failure\nfor a first-time contributor";
     type_text(&mut app, draft);
@@ -223,6 +224,7 @@ fn recalling_a_recipe_fills_an_empty_composer_and_refuses_to_replace_a_draft() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     type_text(&mut app, "shorten this failure");
     app.slash("/recipe save shorter error");
@@ -3019,6 +3021,7 @@ fn a_restart_reopens_the_saved_selection_and_last_check() {
         root.clone(),
         "boom",
         0,
+        None,
     ));
     earlier.remember_workspace();
 
@@ -4715,12 +4718,16 @@ fn a_shell_result_becomes_a_check_whose_badge_reads_the_exit() {
     shell_check(&mut app, 0, "test result: ok. 10 passed");
     assert_eq!(app.checks().len(), 1);
     assert_eq!(app.checks()[0].badge(app.edit_serial()), "exited 0");
-    let detail = app.checks()[0].detail_lines(app.edit_serial()).join("\n");
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), None)
+        .join("\n");
     assert!(detail.contains("not counted"), "{detail}");
 
     shell_check(&mut app, 1, "FAILED");
     assert_eq!(app.checks()[1].badge(app.edit_serial()), "failed 1");
-    let detail = app.checks()[1].detail_lines(app.edit_serial()).join("\n");
+    let detail = app.checks()[1]
+        .detail_lines(app.edit_serial(), None)
+        .join("\n");
     assert!(!detail.contains("exited 0"), "{detail}");
 }
 
@@ -4948,7 +4955,7 @@ fn a_later_edit_marks_the_check_stale_without_deleting_it() {
     assert_eq!(app.checks()[0].badge(1), "exited 0 stale");
     assert!(
         app.checks()[0]
-            .detail_lines(1)
+            .detail_lines(1, None)
             .join("\n")
             .contains("stale: a file changed")
     );
@@ -4970,7 +4977,7 @@ fn a_shell_error_keeps_the_command_it_never_ran() {
     assert_eq!(app.checks().len(), 1);
     let check = &app.checks()[0];
     assert_eq!(check.badge(0), "error");
-    let detail = check.detail_lines(0).join("\n");
+    let detail = check.detail_lines(0, None).join("\n");
     assert!(detail.contains("make test"), "{detail}");
     assert!(detail.contains("no process exit was reported"), "{detail}");
 }
@@ -5013,6 +5020,167 @@ fn a_new_session_drops_the_checks_and_their_serial() {
     assert!(app.checks().is_empty());
     assert_eq!(app.edit_serial(), 0);
     assert_eq!(app.next_check_id, 0);
+}
+
+fn git_repo() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let run = |arguments: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(temp.path())
+            .args(["-c", "user.email=test@example.com"])
+            .args(["-c", "user.name=Test"])
+            .args(arguments)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {arguments:?} failed");
+    };
+    run(&["init", "-q"]);
+    // `tree_stamp` digests `git rev-parse HEAD`, so the fixture needs a
+    // commit before a digest exists.
+    std::fs::write(temp.path().join("seed.txt"), "seed").expect("seed");
+    run(&["add", "seed.txt"]);
+    run(&["commit", "-qm", "seed"]);
+    temp
+}
+
+#[test]
+fn an_external_tree_change_invalidates_a_check_even_when_no_edit_was_applied() {
+    let temp = git_repo();
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+
+    // The check records the digest of the tree it ran against; nothing has
+    // moved since, so the pane reads it as current.
+    shell_check(&mut app, 0, "ok");
+    assert!(!app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(
+        detail.contains("the tree matches the one this run saw"),
+        "{detail}"
+    );
+
+    // An edit outside Niki moves the tree while the edit serial stays. The
+    // throttled poll is aged by hand so the test stays instant; a real run
+    // refreshes within a second.
+    std::fs::write(root.join("external.txt"), "changed outside").expect("write");
+    assert_eq!(app.edit_serial(), 0, "no Niki edit was applied");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    assert!(app.poll_checks_tree(), "the verdict changed");
+    assert!(app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(
+        detail.contains("the tree changed after this run"),
+        "{detail}"
+    );
+
+    // Undoing the external edit restores the digest and clears the note.
+    std::fs::remove_file(root.join("external.txt")).expect("remove");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    assert!(app.poll_checks_tree(), "the verdict changed back");
+    assert!(!app.checks_stale_against_tree());
+}
+
+#[test]
+fn a_check_outside_a_repository_never_reads_as_current() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+    shell_check(&mut app, 0, "ok");
+    // Nothing can compare the inputs, so the pane asks for a rerun rather
+    // than letting a bare exit read as proof.
+    assert!(app.checks_stale_against_tree());
+    let detail = app.checks()[0]
+        .detail_lines(app.edit_serial(), app.tree_digest_cached())
+        .join("\n");
+    assert!(detail.contains("unverified"), "{detail}");
+    assert!(detail.contains("rerun to confirm"), "{detail}");
+}
+
+#[test]
+fn a_new_session_drops_the_tree_verdict_with_the_checks() {
+    let temp = git_repo();
+    let root = temp.path().canonicalize().expect("root");
+    let mut app = app_at(&root);
+    shell_check(&mut app, 0, "ok");
+    assert!(!app.checks_stale_against_tree());
+    std::fs::write(root.join("external.txt"), "moved").expect("write");
+    app.tree_now.as_mut().expect("probe").taken -= std::time::Duration::from_secs(2);
+    app.poll_checks_tree();
+    assert!(app.checks_stale_against_tree());
+
+    // A new session clears the checks and the verdict together.
+    app.new_session();
+    assert!(app.checks().is_empty());
+    assert_eq!(app.next_check_id, 0);
+    assert_eq!(app.edit_serial(), 0);
+    assert!(
+        !app.checks_stale_against_tree(),
+        "no check is left to invalidate"
+    );
+}
+
+#[test]
+fn debug_reports_where_the_turns_wall_time_went() {
+    let mut app = app();
+    type_text(&mut app, "run the tests");
+    let _ = press(&mut app, KeyCode::Enter);
+    app.apply(AgentEvent::Text("starting".to_owned()));
+    let shell_outcome = CommandOutcome {
+        command: "cargo test".to_owned(),
+        cwd: PathBuf::from("/work"),
+        exit_code: Some(0),
+        duration_ms: 250,
+        stdout_bytes: 12,
+        stderr_bytes: 0,
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    app.apply(AgentEvent::ToolEnd {
+        name: "shell".to_owned(),
+        output: "ok".to_owned(),
+        is_error: false,
+        execution: Some(shell_outcome.clone()),
+    });
+    let mut finished = outcome();
+    finished.tool_calls = 1;
+    let _ = app.finish(Ok(finished));
+
+    app.slash("/debug");
+    let notice = last_notice(&app);
+    assert!(notice.contains("turn timings"), "{notice}");
+    assert!(
+        notice.contains("provider first output"),
+        "the provider leg is named: {notice}"
+    );
+    assert!(notice.contains("250"), "the shell process total: {notice}");
+    assert!(
+        notice.contains("storage commit"),
+        "the storage leg is named: {notice}"
+    );
+    assert!(
+        notice.contains("queue depth: 0"),
+        "the queue depth is counted: {notice}"
+    );
+    assert!(
+        notice.contains("file loads in flight: 0"),
+        "the file jobs are counted: {notice}"
+    );
+    // No conversation content leaks into the diagnostics.
+    assert!(!notice.contains("run the tests"), "{notice}");
+    assert!(!notice.contains("starting"), "{notice}");
+}
+
+#[test]
+fn debug_says_no_reading_before_any_turn() {
+    let mut app = app();
+    app.slash("/debug");
+    let notice = last_notice(&app);
+    assert!(notice.contains("no reading"), "{notice}");
 }
 
 #[test]
@@ -5544,4 +5712,138 @@ fn escape_closes_the_argument_list_and_keeps_the_draft() {
     stroke(&mut app, KeyCode::Esc);
     assert!(app.arguments().is_none());
     assert_eq!(app.composer.text(), "/theme ");
+}
+
+#[test]
+fn a_pinned_mode_is_restored_with_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/manual");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert_eq!(second.take_pending_mode(), Some(Mode::Manual));
+    assert!(
+        second
+            .transcript
+            .rows()
+            .iter()
+            .any(|row| row.text.contains("restored pinned approval mode: manual")),
+        "the restore is reported"
+    );
+    assert_eq!(second.take_pending_mode(), None, "handed over once");
+}
+
+#[test]
+fn a_restored_pin_is_capped_and_the_cap_refuses_elevation() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/yolo");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Yolo))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.set_mode_cap(Some(Mode::Manual));
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert_eq!(second.take_pending_mode(), Some(Mode::Manual));
+    assert!(
+        second.transcript.rows().iter().any(|row| row
+            .text
+            .contains("policy caps the restored approval mode at manual")),
+        "the cap is reported"
+    );
+
+    type_text(&mut second, "/yolo");
+    assert_eq!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    assert_eq!(second.status.mode, Mode::Manual);
+    assert!(
+        second.transcript.rows().iter().any(|row| row
+            .text
+            .contains("approval mode is capped at manual by policy")),
+        "the refused elevation is reported"
+    );
+    assert_eq!(
+        press(&mut second, KeyCode::BackTab),
+        Some(Command::Mode(Mode::Manual)),
+        "cycling also stays under the cap"
+    );
+}
+
+#[test]
+fn an_explicit_run_mode_keeps_the_saved_pin_out_of_the_way() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    type_text(&mut first, "/manual");
+    assert_eq!(
+        press(&mut first, KeyCode::Enter),
+        Some(Command::Mode(Mode::Manual))
+    );
+    first.remember_workspace();
+
+    let mut second = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    second.set_restore_mode_pin(false);
+    second.attach_sessions(store(&temp));
+    type_text(&mut second, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut second, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(second.status.mode, Mode::Auto);
+    assert_eq!(second.take_pending_mode(), None);
 }

@@ -9,6 +9,7 @@ members = [
     "crates/niki-engine-client",
     "crates/niki-exec",
     "crates/niki-fuzzy",
+    "crates/niki-goal",
     "crates/niki-hooks",
     "crates/niki-mcp",
     "crates/niki-policy",
@@ -30,7 +31,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.10.0"
+version = "2.11.0-beta.1"
 edition = "2024"
 license = "MIT"
 rust-version = "1.89"

@@ -47,13 +47,11 @@ instead of publishing a mislabelled archive. It stages the binary with
 and `CHANGELOG.md`, then:
 
 - runs the packaged installer into a scratch prefix and prints `niki --version`;
-- on Linux and macOS arm64, runs the `niki-smoke` workspace binary against the
+- on every platform, runs the `niki-smoke` workspace binary against the
   installed binary: one headless turn against a loopback mock provider,
   asserting that a `write_file` tool call wrote the file and the tool result
-  reached the model. macOS arm64 gets the same gate because it is the archive
-  most macOS users download; the Intel macOS and Windows jobs exercise start-up
-  only, and smoke-testing the Intel archive would add a whole macOS runner to
-  every release for the same code at a different word size;
+  reached the model. The archive is the deliverable, so each of the four
+  platforms proves a real turn before anything publishes;
 - uploads the archive, and the `release` job signs a build-provenance
   attestation for every archive, then attaches every archive plus a
   `SHA256SUMS` file to a GitHub Release named `Niki Agent v<version>`, using
@@ -62,9 +60,10 @@ and `CHANGELOG.md`, then:
   without it.
 
 No archive is built until the `verify` job has run `cargo fmt --check`,
-`cargo clippy -D warnings` and `cargo test` at the tagged commit, so a tag
-pushed before CI finished cannot publish. Every action the workflow uses is
-pinned to a commit.
+`cargo clippy -D warnings` and `cargo test` at the tagged commit, and has
+confirmed the declared `rust-version` (1.89) still builds the workspace from
+the lockfile, so a tag pushed before CI finished cannot publish. Every action
+the workflow uses is pinned to a commit.
 
 A version print alone cannot catch a binary that fails on its first turn, so the
 smoke turn is the gate, not `--version`.

@@ -1,0 +1,230 @@
+/* Niki Duo release-campaign still: a terminal window cropped by the stage's
+   right and bottom edges, on the site's obsidian viewport plate. Rules stay
+   under .duo and its compact layout is a second composition, not a squeeze. */
+
+.duo {
+  width: 100%;
+  margin-inline: auto;
+}
+
+/* The site's viewport plate: a flush obsidian field bound by a hairline. */
+.duo .ss-stage {
+  overflow: hidden;
+  background: #06070a;
+  box-shadow: inset 0 0 0 1px #282e46;
+}
+
+/* One gutter (24px) top and left; the window runs off the right and the
+   bottom by about a seventh of its size, so only the window's own margin and
+   the terminal's empty right inset are cropped. */
+.duo-win {
+  position: absolute;
+  left: 24px;
+  top: 24px;
+  width: 544px;
+  height: 436px;
+  border-radius: 3px;
+}
+
+.duo .ss-stage[data-layout='compact'] .duo-win {
+  left: 16px;
+  top: 16px;
+  width: 398px;
+  height: 366px;
+}
+
+/* The kit's terminal body carries its own padding and gap; the client lays out
+   its own screen, so take those back. */
+.duo-win > .ss-window__body {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+
+.duo-term {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  /* 60px of the window is below the stage; the last 8 keeps the footer off
+     the crop line. The padding is invisible filler below the cut. */
+  padding-bottom: 68px;
+  box-sizing: border-box;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  line-height: 1.55;
+  color: #e6e7ec;
+  letter-spacing: 0;
+}
+
+.duo-term[data-layout='compact'] {
+  padding-bottom: 58px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.duo-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 84px 0 22px;
+  overflow: hidden;
+}
+
+.duo-term[data-layout='compact'] .duo-body {
+  padding: 8px 62px 0 16px;
+}
+
+.duo-row {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
+  min-width: 0;
+}
+
+.duo-mark {
+  flex: none;
+  width: 2ch;
+  white-space: pre;
+}
+
+.duo-gap {
+  flex: none;
+  height: 7px;
+}
+
+.duo-term[data-layout='compact'] .duo-gap {
+  height: 5px;
+}
+
+/* User rows: bright words with the accent marker, like the rest of the site's
+   product shots. */
+.duo-row--user {
+  color: #eef4fa;
+}
+
+.duo-row--user .duo-mark {
+  color: #9ec8f8;
+}
+
+/* Continuation lines typed under the command: dimmer than the command. */
+.duo-row--typed {
+  color: #9eb0c7;
+}
+
+.duo-row--assistant {
+  color: #e6e7ec;
+}
+
+.duo-row--assistant .duo-mark {
+  color: #6f819c;
+}
+
+.duo-row--summary {
+  color: #6f819c;
+}
+
+.duo-row--notice {
+  color: #d6e2f0;
+}
+
+.duo-row--notice .duo-mark {
+  color: #6f819c;
+}
+
+.duo-strong {
+  color: #eef4fa;
+}
+
+.duo-met {
+  color: #a8e6a1;
+}
+
+.duo-unmet {
+  color: #9ec8f8;
+}
+
+/* The busy row: the turn the goal started on its own. */
+.duo-busy {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 84px 2px 22px;
+  white-space: pre;
+}
+
+.duo-term[data-layout='compact'] .duo-busy {
+  gap: 7px;
+  padding: 2px 62px 2px 16px;
+}
+
+.duo-busy .duo-mark {
+  color: #9ec8f8;
+}
+
+.duo-busy__word {
+  color: #e6e7ec;
+}
+
+.duo-busy__clock {
+  color: #6f819c;
+}
+
+/* The composer: one hairline rule, then the draft with the accent marker. */
+.duo-composer {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  padding: 7px 84px 8px 22px;
+  border-top: 1px solid #232a3d;
+  border-bottom: 1px solid #232a3d;
+  white-space: pre;
+}
+
+.duo-term[data-layout='compact'] .duo-composer {
+  padding: 6px 62px 7px 16px;
+}
+
+.duo-composer .duo-mark {
+  color: #9ec8f8;
+}
+
+.duo-composer__hint {
+  color: #6f819c;
+}
+
+/* Footer: the state contract on line one, hints and counts on line two. */
+.duo-footer {
+  flex: none;
+  padding: 6px 84px 0 22px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #6f819c;
+}
+
+.duo-term[data-layout='compact'] .duo-footer {
+  padding: 5px 62px 0 16px;
+  font-size: 10px;
+}
+
+.duo-footer__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  white-space: pre;
+}
+
+.duo-footer__left {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.duo-footer__right {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

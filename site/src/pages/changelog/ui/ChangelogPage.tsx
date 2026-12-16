@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Download, Rss } from 'lucide-react';
-import { BTN, CARD } from '../../../shared';
+import { BTN, CARD, isPrerelease } from '../../../shared';
 import { PageShell } from '../../../widgets/page-shell';
 import { CHANGELOG, ChangelogRelease } from '../changelog.generated';
 
@@ -74,11 +74,16 @@ function ReleaseEntry({ release }: { release: ChangelogRelease }) {
   const itemCount = release.sections.reduce((sum, section) => sum + section.items.length, 0);
 
   return (
-    <article id={anchor} className={`scroll-mt-20 border ${CARD.cell} p-5 md:p-6`}>
+    <article id={anchor} className={`scroll-mt-32 border ${CARD.cell} p-5 md:p-6`}>
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="font-tech text-[15px] font-medium tracking-[0.02em] text-foreground">
           {release.unreleased ? 'Unreleased' : `v${release.version}`}
         </h2>
+        {!release.unreleased && isPrerelease(release.version) && (
+          <span className="rounded-[2px] border border-grid-strong px-1.5 py-0.5 font-tech text-[10px] uppercase tracking-[0.14em] text-chart-2">
+            Beta
+          </span>
+        )}
         <time className="text-[12px] text-muted-foreground" dateTime={release.date ?? undefined}>
           {formatDate(release.date)}
         </time>
@@ -156,8 +161,15 @@ export function ChangelogPage() {
         {latest && (
           <div className="mt-8 border border-grid-strong bg-card/70 p-5 md:p-6">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="font-tech text-[11px] uppercase tracking-[0.18em] text-chart-2">Latest</span>
+              <span className="font-tech text-[11px] uppercase tracking-[0.18em] text-chart-2">
+                {isPrerelease(latest.version) ? 'Latest beta' : 'Latest'}
+              </span>
               <span className="font-tech text-[15px] font-medium">v{latest.version}</span>
+              {isPrerelease(latest.version) && (
+                <span className="rounded-[2px] border border-grid-strong px-1.5 py-0.5 font-tech text-[10px] uppercase tracking-[0.14em] text-chart-2">
+                  Pre-release
+                </span>
+              )}
               <span className="text-[12px] text-muted-foreground">{formatDate(latest.date)}</span>
             </div>
             <ul className="mt-3 space-y-1.5">

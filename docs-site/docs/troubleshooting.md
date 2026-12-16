@@ -75,7 +75,9 @@ a failure.
 | ``mcp server `<name>` in config.toml: …`` | One `[mcp_servers.<name>]` entry is malformed. The message names the server and what it needs. |
 
 Unknown keys are ignored, so a configuration written for a different Niki
-surface still loads.
+surface still loads. A malformed `.niki/permissions.toml` is reported as a
+visible warning and caps the session at Manual (`mode = "manual"`) until the
+file is fixed or removed.
 
 ## No model, or an unknown model
 
@@ -89,7 +91,7 @@ The model picker lists `[models].default` and every `provider:model` in a user
 block's `models` array. A built-in provider with no block does not appear
 although it still runs from `--model` or the default.
 
-An unknown `--mode` is a warning, not a failure: the run continues in `manual`.
+An unknown `--mode` is a visible error and the run does not start: pass `manual`, `auto` or `yolo`.
 
 ## A provider rejects the key
 

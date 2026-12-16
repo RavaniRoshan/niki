@@ -9,17 +9,20 @@ pre-release: it passed the same Rust test gate as a stable release, but a
 behaviour may change again before the next stable tag. Betas are for people who
 want the newest fixes and are willing to report what breaks.
 
-Stable releases are always available; you do not have to run a beta to use Niki.
+The current beta is **2.11.0-beta.1**: Niki Duo (`/goal` and the experimental
+`/duo` control surface), guarded Auto as the default approval mode, and the
+workspace review upgrades. Stable releases are always available; you do not
+have to run a beta to use Niki.
 
 ## Supported platforms
 
 | Platform | Artifact | How it is checked |
 | --- | --- | --- |
-| Linux x86_64 | `niki-<version>-linux-x86_64.tar.gz` | Built and run in CI: installer, one headless turn, `--version` |
+| Linux x86_64 | `niki-<version>-linux-x86_64.tar.gz` | Built in CI, installed, one headless smoke turn from the installed binary against a loopback provider, `--version` |
 | WSL | The Linux archive | Same archive; not exercised on WSL in CI |
-| macOS Apple silicon | `niki-<version>-macos-aarch64.tar.gz` | Built and run in CI: installer and one headless turn |
-| macOS Intel | `niki-<version>-macos-x86_64.tar.gz` | Built and installed in CI; started (`--version`), but no full turn on Intel hardware |
-| Windows x86_64 | `niki-<version>-windows-x86_64.zip` | Built and installed in CI; started (`--version`), but no full turn on Windows |
+| macOS Apple silicon | `niki-<version>-macos-aarch64.tar.gz` | Built in CI, installed, one headless smoke turn from the installed binary against a loopback provider, `--version` |
+| macOS Intel | `niki-<version>-macos-x86_64.tar.gz` | Built in CI, installed, one headless smoke turn from the installed binary against a loopback provider, `--version` |
+| Windows x86_64 | `niki-<version>-windows-x86_64.zip` | Built in CI, installed, one headless smoke turn from the installed binary against a loopback provider, `--version` |
 
 The macOS binaries are not notarized. A file fetched with `curl` carries no
 quarantine attribute; a browser download may need the Gatekeeper prompt or
@@ -29,17 +32,17 @@ quarantine attribute; a browser download may need the Gatekeeper prompt or
 
 Pin the exact pre-release with `NIKI_VERSION` (no leading `v`). Beta tags are
 published as GitHub pre-releases; take the number from the tag you are testing,
-which the examples below show as `2.4.0-beta.1`.
+which the examples below show as `2.11.0-beta.1`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.4.0-beta.1 bash
+  | NIKI_VERSION=2.11.0-beta.1 bash
 ```
 
 On Windows, pass the same value to the PowerShell installer:
 
 ```powershell
-$env:NIKI_VERSION = "2.4.0-beta.1"
+$env:NIKI_VERSION = "2.11.0-beta.1"
 irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
 ```
 
@@ -75,20 +78,35 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
   even in YOLO mode.
 - Add a `[status_line]` program to `config.toml` and watch the footer take its
   first line; see the [status line](/status-line) page.
+- Start a goal with `/goal <outcome>` and criteria lines (`C1: …`); each turn
+  should end with an `unmet:` line and continue until the criteria hold.
+- Try `/duo <outcome>` with criteria to see the experimental warning and the
+  planner lane state machine; see [Niki Duo](/duo) for what is wired in this
+  beta.
+- Leave the approval mode on its default for a session and confirm Auto runs
+  workspace edits and simple local `cargo` checks while anything else asks.
 
 ## Known gaps
 
 These are understood and not yet in a release:
 
-- There is no sandbox and no classifier. Approval modes decide what asks; they
-  do not constrain what an approved command can do, so run Niki in a container
-  or under a dedicated user when you need a hard boundary.
+- There is no OS sandbox by default. Approval modes decide what asks; they do
+  not constrain what an approved command can do, so run Niki in a container or
+  under a dedicated user when you need a hard boundary. `--sandbox restricted`
+  puts the `shell` tool inside a Linux bubblewrap sandbox; hooks, MCP servers,
+  file tools and `!` stay on the host. Auto's classifier recognises only simple
+  local `cargo` checks, not arbitrary commands.
 - `--read-only` refuses the file tools' writes. A shell command still follows
   the mode and the allow-list, so a read-only session that must not run a
   writing command needs `--mode manual` with a narrow allow-list. An MCP tool
   declares its own access and is not covered.
-- The macOS Intel and Windows archives are built, installed and started in CI
-  (`--version`); a full turn on those platforms is still untested.
+- Release archives are installed and proved with one headless loopback-provider
+  smoke turn on every platform; the first live-provider turn on macOS Intel and
+  Windows still depends on beta feedback.
+- Niki Duo's second worker is not wired yet: the `/duo` control surface, the
+  planner role, the decision policy and the optional decision model are
+  implemented and tested, while sending to `@planner` prints a notice and
+  `[duo]` token bounds are not enforced during turns. See [Niki Duo](/duo).
 
 The public [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114)
 tracks the same list and moves items to "Shipped" as they land.

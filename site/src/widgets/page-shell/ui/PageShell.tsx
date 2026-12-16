@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowUpRight, BookOpen, Download, ScrollText } from 'lucide-react';
-import { BTN, NikiMark } from '../../../shared';
+import { BTN, DuoAnnouncementStripe, NikiMark } from '../../../shared';
 import { ThemeToggleButton } from '../../../features/theme-switch';
 
 const DOCS_URL = 'https://niki-docs.vercel.app';
@@ -41,6 +41,7 @@ export function PageShell({ children, title, description }: PageShellProps) {
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
       <header className="sticky top-0 z-40 border-b border-grid bg-background/85 backdrop-blur-md">
+        <DuoAnnouncementStripe frame="centered" />
         <div className="mx-auto flex h-14 w-full max-w-[1100px] items-center gap-3 px-5 md:px-8">
           <a href="/" className="flex items-center gap-2 text-foreground hover:opacity-80">
             <NikiMark className="w-5 h-5" />
@@ -50,6 +51,9 @@ export function PageShell({ children, title, description }: PageShellProps) {
           <nav className="ml-auto hidden items-center gap-1 md:flex" aria-label="Site">
             <a href="/" className={`${BTN.base} ${BTN.ghost}`}>
               Product
+            </a>
+            <a href="/duo" className={`${BTN.base} ${BTN.ghost}`}>
+              Niki Duo
             </a>
             <a href="/download" className={`${BTN.base} ${BTN.ghost}`}>
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -86,6 +90,9 @@ export function PageShell({ children, title, description }: PageShellProps) {
             Niki Agent · one binary, no runtime
           </p>
           <nav className="flex flex-wrap items-center gap-4 text-[12px] text-muted-foreground" aria-label="Footer">
+            <a href="/duo" className="hover:text-foreground">
+              Niki Duo
+            </a>
             <a href="/download" className="hover:text-foreground">
               Download
             </a>

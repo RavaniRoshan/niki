@@ -9,8 +9,8 @@
 #                   tool turn against a loopback provider) before publishing.
 #   macos-aarch64   built on macos-26 (arm64), smoke-tested the same way: it is
 #                   the archive most macOS users download.
-#   macos-x86_64    built on macos-26-intel (x86_64), checked for start-up.
-#   windows-x86_64  built on windows-latest, checked for start-up.
+#   macos-x86_64    built on macos-26-intel (x86_64), smoke-tested the same way.
+#   windows-x86_64  built on windows-latest, smoke-tested the same way.
 #
 # Every archive gets a signed build-provenance attestation (Sigstore, through
 # GitHub's attestation service), so a download can be checked against the
@@ -73,6 +73,12 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
           cargo test -j 4 --workspace --locked
+          # The declared minimum toolchain still builds the workspace, from the
+          # same `rust-version` declaration CI checks.
+          msrv="$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)"
+          echo "declared rust-version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --workspace
 
   build:
     name: build (${{ matrix.platform }}-${{ matrix.arch }})
@@ -213,14 +219,10 @@ jobs:
       # mock provider -- no key, no external network -- and asserts that a
       # `write_file` tool call round-tripped and the file exists.
       #
-      # Linux and macOS arm64: the arm64 archive is the one most macOS users
-      # download, so it gets the same end-to-end gate. The macOS x86_64 and
-      # Windows jobs exercise start-up only; their headless turns are covered by
-      # the Rust test suite, and smoke-testing the Intel archive would add a
-      # whole macOS runner to every release for the same code at a different
-      # word size.
+      # Every platform the release ships runs it: a platform whose turn cannot
+      # pass must not publish, and the archive is the deliverable, not the
+      # source tree.
       - name: Prove a real turn from the installed binary
-        if: matrix.platform == 'linux' || (matrix.platform == 'macos' && matrix.arch == 'aarch64')
         shell: bash
         timeout-minutes: 10
         run: |

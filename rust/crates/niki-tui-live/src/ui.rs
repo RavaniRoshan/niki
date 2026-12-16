@@ -1078,8 +1078,23 @@ fn draw_checks(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
     }
     let current = app.edit_serial();
     let selected = app.workspace.check_selected.min(records.len() - 1);
+    // Revalidate against the tree as it stands: an external edit or a branch
+    // switch between a check and now moves the digest while no edit serial
+    // moves. The verdict is the cached one, refreshed by the run loop, so a
+    // frame never runs `git`; the pane says so once, above the list.
+    let tree_note = if app.checks_stale_against_tree() {
+        " · the tree changed since a check ran; rerun before trusting it"
+    } else {
+        ""
+    };
     let width = usize::from(inner.width);
     let mut lines = Vec::new();
+    if !tree_note.is_empty() {
+        lines.push(Line::from(Span::styled(
+            tree_note.to_owned(),
+            app.palette.error_style(),
+        )));
+    }
     for (index, record) in records.iter().enumerate() {
         let chosen = index == selected;
         let (marker, marker_style) = if chosen && focused {
@@ -1108,7 +1123,7 @@ fn draw_checks(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
     lines.push(Line::default());
     if let Some(record) = records.get(selected) {
         for line in record
-            .detail_lines(current)
+            .detail_lines(current, app.tree_digest_cached())
             .into_iter()
             .skip(app.workspace.checks_scroll)
         {

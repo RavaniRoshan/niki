@@ -1,3 +1,4 @@
+use niki_policy::Mode;
 use niki_provider::{StopReason, Usage};
 
 /// Something that happened during a turn, reported as it happens.
@@ -41,6 +42,22 @@ pub enum AgentEvent {
     },
     /// The cancel handle was raised; the transcript is kept.
     Cancelled,
+}
+
+/// A gated action refused because no approver could collect consent.
+///
+/// Headless runs have nobody to ask; instead of silently refusing the action
+/// the agent records it so the host can emit a structured blocked-action result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedAction {
+    /// Tool name that asked for approval.
+    pub tool: String,
+    /// One-line label of the command, path or tool call.
+    pub action: String,
+    /// Approval mode that asked.
+    pub mode: Mode,
+    /// Why consent could not be collected.
+    pub reason: &'static str,
 }
 
 /// What one [`Agent::run`](crate::Agent::run) call produced.

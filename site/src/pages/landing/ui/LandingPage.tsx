@@ -10,6 +10,7 @@ import { ActiveModal, InteractiveModals } from '../../../features/detail-modals'
 import { Navbar } from '../../../widgets/navbar';
 import { HeroSection } from '../../../widgets/hero';
 import { FeatureShowcaseSection } from '../../../widgets/feature-showcase';
+import { ReleaseCampaignSection } from '../../../widgets/release-campaign';
 import { FeatureBentoSection } from '../../../widgets/feature-bento';
 import { StageLoopSection } from '../../../widgets/stage-showcase';
 import { FeatureParallaxSection } from '../../../widgets/feature-parallax';
@@ -117,6 +118,9 @@ export function LandingPage() {
 
         {/* Product shot: the terminal at an approval, every string real */}
         <FeatureShowcaseSection />
+
+        {/* Release campaign: Niki Duo beta, /goal, guarded Auto and workspace upgrades */}
+        <ReleaseCampaignSection />
 
         {/* Moving product shot: one turn from the typed prompt to the closing line */}
         <StageLoopSection />

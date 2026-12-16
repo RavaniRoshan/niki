@@ -9,6 +9,7 @@ description = "MCP clients over stdio and HTTP, and tool bridging, for the Niki 
 
 [dependencies]
 niki-config = { path = "../niki-config" }
+niki-exec = { path = "../niki-exec" }
 niki-tools = { path = "../niki-tools" }
 futures-util.workspace = true
 reqwest.workspace = true

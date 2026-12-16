@@ -348,6 +348,12 @@ impl Stdio {
         cwd: Option<&std::path::Path>,
     ) -> Result<Self, McpError> {
         let mut process = tokio::process::Command::new(command);
+        // A server gets its configured variables; a credential variable from
+        // the parent environment is not one of them, so it is removed before
+        // the configured overlay is applied.
+        for name in niki_exec::credential_names_in(std::env::vars_os()) {
+            process.env_remove(&name);
+        }
         process
             .args(args)
             .envs(env)

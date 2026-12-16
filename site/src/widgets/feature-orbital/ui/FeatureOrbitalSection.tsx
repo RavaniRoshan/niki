@@ -261,7 +261,7 @@ export function FeatureOrbitalSection({ onSelectDetail }: FeatureOrbitalSectionP
       }}
     >
       {/* Sticky Full-Viewport Architectural Frame */}
-      <div className="lg:sticky lg:top-[68px] lg:min-h-[calc(100vh-68px)] flex flex-col justify-between">
+      <div className="lg:sticky lg:top-[106px] lg:min-h-[calc(100vh-106px)] flex flex-col justify-between">
         <div>
           {/* Unified Hairline Eyebrow Bar */}
           <SectionEyebrow

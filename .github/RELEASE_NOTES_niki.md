@@ -42,6 +42,62 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.11.0-beta.1
+
+**Two peers, one terminal — Niki Duo is in beta.** `/duo <outcome>` starts a
+goal with the experimental planning lane after a visible notice naming the token
+allowance and that online research stays off. The planner role holds evidence
+tools only — every mutating, shell, delegation and web tool is refused at
+dispatch. Decisions are classified from routine to authority and carry an
+authorized default; a reversible class applies its default on silence and
+records the choice, while an authority choice holds the restricted action and
+lets the rest of the work continue. Peer messages travel as typed, attributed
+envelopes and never arrive as a user turn. `/duo` shows both lanes, `/duo
+sleep` and `/duo wake` control the planner, and `/duo stop` or `/duo solo`
+closes the goal. `@planner` and `@coder` address either lane, and each target
+keeps its own draft. This first beta ships the Duo control surface and planning
+model; the live second worker that runs planner turns is the next step. An
+optional `[duo.decision]` model handles bounded routine judgments, off by
+default and falling back to the peer on abstention, timeout or invalid output;
+the app validates the block today and routes calls once the worker lands.
+
+**A goal that finishes itself.** `/goal <outcome>` accepts criteria lines
+shaped `C1: what must be true`. Each turn ends with an `unmet:` line, and the
+session starts the next turn on its own until every criterion holds with
+evidence; two failed turns in a row stop the loop, and `/goal` or `/goal stop`
+shows or closes the record, which persists alongside the transcript.
+
+**Guarded Auto is the default.** The full-screen app, headless runs and ACP
+sessions now start in Auto: allow-listed commands, workspace file edits and
+simple classified local `cargo` checks run, and everything else asks. One
+resolver combines the built-in default with explicit `--mode`, configured and
+project policy caps that can only narrow, and read-only/restricted settings. A
+malformed project file warns and caps at Manual; headless runs report blocked
+actions in JSON/JSONL and on stderr.
+
+**A workspace you can see.** Panes and an activity dock resize by pointer or
+keyboard, the inspector holds tabs with document refresh, in-place search,
+preview captures and split diffs, and `rail-files` lists the workspace index.
+`/side` opens concurrent sessions with independent drafts and views; `/resume`
+switches between live ones. Transcript paths and `/open` open a file beside
+the chat; `recall` brings back compacted messages and cleared tool output;
+`niki mcp add/list/remove` manage servers from the shell; skills also load
+from `.agents/skills`; and async tabs wake the loop without a keypress.
+
+**Steadier underneath.** Child processes no longer inherit provider
+credentials (`[execution].env_keep` forwards a named variable on purpose). A
+stopped worker reports the lost prompt and frees its session; queued same-root
+writers run in order and a cancelled waiter never dispatches; a turn save is
+one transaction; a turn stopped by its step or output limit closes as
+`incomplete` on every surface; saved sessions restore through one path; check
+evidence binds to the tree's digest; and `/debug` breaks turn wall time into
+queue, provider, tool, storage and paint. Every released archive now runs the
+installed-binary smoke turn, the platform matrix is required, and dependency
+review runs on a schedule.
+
+This is a beta pre-release; the newest stable release remains 2.10.0. Install
+it with `NIKI_VERSION=2.11.0-beta.1` or follow the beta page.
+
 ## What changed in 2.10.0
 
 **Watch it work, and steer it.** Press `F4` (or `Alt+C`) and the change view

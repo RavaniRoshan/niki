@@ -91,10 +91,9 @@ jobs:
           arguments: --config rust/deny.toml
 
   platforms:
-    name: "🧭 ${{ matrix.os }} (advisory)"
+    name: "🧭 ${{ matrix.os }}"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -129,9 +128,21 @@ jobs:
           NIKI_PREVIEW_NO_SANDBOX: "1"
         run: cargo test -j 4 --workspace --locked --no-fail-fast
 
+      - name: "🔒 The declared minimum toolchain still builds the workspace"
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The version `rust/Cargo.toml` declares under `rust-version`, read
+          # from the file so the check cannot drift from the declaration.
+          msrv="$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)"
+          echo "declared rust-version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --workspace
+
   ci_success:
     name: "✅ CI Success"
-    needs: [rust, deny]
+    needs: [rust, deny, platforms]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -139,6 +150,7 @@ jobs:
         env:
           RUST_RESULT: ${{ needs.rust.result }}
           DENY_RESULT: ${{ needs.deny.result }}
+          PLATFORMS_RESULT: ${{ needs.platforms.result }}
         run: |
           if [ "$RUST_RESULT" != "success" ]; then
             echo "rust client finished as '$RUST_RESULT'"
@@ -148,4 +160,8 @@ jobs:
             echo "cargo deny finished as '$DENY_RESULT'"
             exit 1
           fi
-          echo "the rust client and the supply-chain policy passed"
+          if [ "$PLATFORMS_RESULT" != "success" ]; then
+            echo "the platform matrix finished as '$PLATFORMS_RESULT'"
+            exit 1
+          fi
+          echo "the rust client, the platforms and the supply-chain policy passed"

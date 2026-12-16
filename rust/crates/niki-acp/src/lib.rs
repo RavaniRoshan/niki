@@ -25,4 +25,4 @@ mod server;
 mod session;
 
 pub use serve::{ServerError, serve, serve_stdio};
-pub use server::{AgentFactory, ServerOptions, SessionSeed};
+pub use server::{AgentFactory, ProjectPolicy, ProjectPolicyReader, ServerOptions, SessionSeed};

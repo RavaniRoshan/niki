@@ -29,7 +29,9 @@ features:
   - title: Your files, your machine
     details: Configuration, skills, hooks and the SQLite session store live under ~/.niki. NIKI_HOME moves the whole tree. No account, no cloud sync, and no telemetry.
   - title: A real approval gate
-    details: Manual, Auto and YOLO modes, a shell allow-list, and a workspace path boundary that refuses a path outside the root. Mutating MCP tools are gated too.
+    details: Manual, Auto and YOLO modes, a shell allow-list, a workspace path boundary that refuses a path outside the root, and guarded Auto as the default — workspace edits and simple classified local `cargo` checks run, everything else asks.
+  - title: Niki Duo (beta)
+    details: A goal that finishes itself with `/goal`, plus the experimental `/duo` pair — a read-only planner lane, classified decisions and an optional tool-free decision model — behind a visible token allowance.
   - title: Headless or editor-driven
     details: niki -n runs one prompt, writes the answer to stdout and tool activity to stderr, and exits 0, 1, 2, 124 or 130. niki --acp serves the Agent Client Protocol on stdin/stdout so an editor can drive the same agent.
   - title: Accessible by construction
@@ -44,7 +46,7 @@ detects your platform, gives the one-line installer, and lists every archive and
 its checksum. To verify an archive by hand:
 
 ```bash
-VERSION=2.10.0
+VERSION=2.11.0-beta.1
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
@@ -54,8 +56,9 @@ bash "niki-${VERSION}-linux-x86_64/install.sh"
 
 macOS publishes `niki-<version>-macos-aarch64.tar.gz` and
 `niki-<version>-macos-x86_64.tar.gz`; the installer chooses by `uname -m`.
-Windows has a `.zip` archive; CI builds, installs and starts it (`--version`),
-but a full turn there is untested, so treat that platform as beta.
+Windows has a `.zip` archive. The release workflow installs every archive and
+runs one headless smoke turn from the installed binary against a loopback
+provider before publishing.
 
 Then name a model in `~/.niki/config.toml` and export its key:
 
@@ -76,13 +79,18 @@ niki
 
 ## Honest gaps
 
-There is no sandbox and no classifier in this build. Approval modes decide what
-asks: Manual asks for every gated action, Auto runs what the allow-list matches
-and writes inside the workspace unattended, and YOLO runs everything the policy
-allows. Run Niki in a
-container or under a dedicated user account when you need a hard boundary.
+There is no OS sandbox by default and no general model classifier. Approval
+modes decide what asks: Manual asks for every gated action, Auto runs what the
+allow-list matches, writes inside the workspace and simple classified local
+`cargo` checks, and YOLO runs everything the policy allows. `--sandbox
+restricted` puts the `shell` tool inside a Linux bubblewrap sandbox. Run Niki in
+a container or under a dedicated user account when you need a hard boundary.
 [Permissions](/permissions) and [Security](/security) describe the exact gate,
 and [Beta builds](/beta) lists the known gaps.
+
+The Duo control surface, planner role and decision policy are in this beta; the
+live second worker that runs planner turns arrives next. [Niki Duo](/duo) lists
+exactly what is wired today.
 
 ## Documentation
 
@@ -92,6 +100,7 @@ and [Beta builds](/beta) lists the known gaps.
 | [Your first turn](/getting-started/first-turn) | Flags, exit codes, keys, themes, and headless mode. |
 | [Providers](/providers/) | Eleven built-ins and any OpenAI-compatible endpoint. |
 | [Permissions](/permissions) | Manual, Auto, YOLO, the allow-list, MCP approval, and hooks. |
+| [Niki Duo (beta)](/duo) | `/goal`, the `/duo` control surface, decision policy, and `[duo]` settings. |
 | [Keyboard reference](/keyboard) | Every binding the app acts on. |
 | [Extensions](/extensions/) | Skills, hooks, and MCP servers. |
 | [Architecture](/architecture) | The crates and the turn loop. |

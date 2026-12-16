@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use niki_provider::error::ProviderError;
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
-    AnthropicProvider, ChatRequest, Message, OpenAiProvider, Provider, RetryPolicy, StopReason,
-    StreamEvent, ToolSpec, Usage,
+    AnthropicProvider, ChatRequest, Message, OpenAiProvider, Provider, RetryPolicy, StopKind,
+    StopReason, StreamEvent, ToolSpec, Usage,
 };
 
 struct MockResponse {
@@ -651,6 +651,46 @@ fn futures_executor_block_on(
         .build()
         .expect("runtime")
         .block_on(stream.collect())
+}
+
+#[test]
+fn stop_kind_classifies_every_reason_a_turn_can_end_with() {
+    assert_eq!(StopKind::from(StopReason::EndTurn), StopKind::Normal);
+    assert_eq!(
+        StopKind::from(StopReason::ToolUse),
+        StopKind::ToolContinuation
+    );
+    assert_eq!(StopKind::from(StopReason::MaxTokens), StopKind::OutputLimit);
+    assert_eq!(
+        StopKind::from(StopReason::Other("cancelled".to_owned())),
+        StopKind::Cancelled
+    );
+    assert_eq!(
+        StopKind::from(StopReason::Other("step limit 6 reached".to_owned())),
+        StopKind::StepLimit
+    );
+    assert_eq!(
+        StopKind::from(StopReason::Other("something else".to_owned())),
+        StopKind::Unknown
+    );
+}
+
+#[test]
+fn stop_kind_labels_match_the_wire_vocabulary() {
+    assert_eq!(StopKind::Normal.label(), "end_turn");
+    assert_eq!(StopKind::ToolContinuation.label(), "tool_use");
+    assert_eq!(StopKind::OutputLimit.label(), "max_tokens");
+    assert_eq!(StopKind::Cancelled.label(), "cancelled");
+    assert_eq!(StopKind::StepLimit.label(), "step_limit");
+    assert_eq!(StopKind::Unknown.label(), "other");
+}
+
+#[test]
+fn step_limit_classification_survives_a_reworded_limit_message() {
+    let kind = StopKind::from(StopReason::Other(
+        "the turn reached its step budget".to_owned(),
+    ));
+    assert_ne!(kind, StopKind::StepLimit, "renaming is a behavior change");
 }
 
 #[test]

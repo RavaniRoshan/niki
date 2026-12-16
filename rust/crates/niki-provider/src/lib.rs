@@ -201,6 +201,77 @@ pub enum StopReason {
     Other(String),
 }
 
+/// What a [`StopReason`] means for the work the turn was doing.
+///
+/// The loop emits free-form reasons and every surface (terminal, journal,
+/// headless output, editors, delegated agents) used to re-derive its own
+/// meaning from the raw strings. One classification here keeps them agreeing:
+/// a step or token limit is an incomplete turn everywhere, a cancellation is a
+/// stop, and the rest ended on their own terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopKind {
+    /// The turn ended on its own terms.
+    Normal,
+    /// The model asked for tool results; the loop continues.
+    ToolContinuation,
+    /// The step budget ran out before the model finished.
+    StepLimit,
+    /// The output token budget ran out.
+    OutputLimit,
+    /// The person or a host stopped the turn.
+    Cancelled,
+    /// A reason nothing classified; the turn's state is not asserted.
+    Unknown,
+}
+
+impl StopKind {
+    /// The reason's name in the JSON output's vocabulary.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "end_turn",
+            Self::ToolContinuation => "tool_use",
+            Self::StepLimit => "step_limit",
+            Self::OutputLimit => "max_tokens",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "other",
+        }
+    }
+
+    /// Whether the turn stopped short of its own end.
+    #[must_use]
+    pub fn is_incomplete(self) -> bool {
+        matches!(self, Self::StepLimit | Self::OutputLimit)
+    }
+}
+
+impl From<&StopReason> for StopKind {
+    fn from(stop: &StopReason) -> Self {
+        match stop {
+            StopReason::EndTurn => Self::Normal,
+            StopReason::ToolUse => Self::ToolContinuation,
+            StopReason::MaxTokens => Self::OutputLimit,
+            StopReason::Other(reason) if reason == "cancelled" => Self::Cancelled,
+            StopReason::Other(reason) if reason.starts_with("step limit") => Self::StepLimit,
+            StopReason::Other(_) => Self::Unknown,
+        }
+    }
+}
+
+impl From<StopReason> for StopKind {
+    fn from(stop: StopReason) -> Self {
+        Self::from(&stop)
+    }
+}
+
+impl StopReason {
+    /// What this reason means for the work the turn was doing.
+    #[must_use]
+    pub fn kind(&self) -> StopKind {
+        StopKind::from(self)
+    }
+}
+
 /// One event from a streaming turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {

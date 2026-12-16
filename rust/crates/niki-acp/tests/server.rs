@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use niki_acp::{AgentFactory, ServerError, ServerOptions, SessionSeed, serve};
-use niki_agent::{Agent, AgentConfig, AllowList};
+use niki_acp::{AgentFactory, ProjectPolicy, ServerError, ServerOptions, SessionSeed, serve};
+use niki_agent::{Agent, AgentConfig, AllowList, Mode, WriteAccess};
 use niki_provider::{ChatRequest, Image, Provider, ProviderError, StopReason, StreamEvent};
 use niki_session::SessionStore;
 use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
@@ -177,6 +177,7 @@ where
             Agent::new(Box::new(Shared(Arc::clone(&provider))), ctx, settings)
                 .with_registry(build())
                 .with_policy(seed.mode, AllowList::parse(""))
+                .with_writes(seed.writes)
                 .with_cancel(seed.cancel)
                 .with_approver(seed.approver)
                 .with_history(seed.history),
@@ -405,7 +406,7 @@ async fn a_prompt_streams_the_answer_and_session_load_replays_it() {
             }),
         )
         .await;
-    assert_eq!(loaded["result"]["modes"]["currentModeId"], json!("manual"));
+    assert_eq!(loaded["result"]["modes"]["currentModeId"], json!("auto"));
     assert_eq!(
         harness.update_field(replay, "user_message_chunk", "content")["text"],
         json!("hi")
@@ -1006,4 +1007,217 @@ async fn a_malformed_line_is_skipped_and_the_next_frame_is_answered() {
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
     assert_eq!(response["result"]["protocolVersion"], json!(1));
+}
+
+#[tokio::test]
+async fn guarded_auto_is_the_default_session_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(Vec::new());
+    let mut harness = Harness::start(factory(provider, Registry::new), ServerOptions::new());
+    let response = harness
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().to_str().expect("utf-8"), "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(response["result"]["modes"]["currentModeId"], json!("auto"));
+    assert_eq!(
+        response["result"]["configOptions"][0]["currentValue"],
+        json!("auto")
+    );
+    let description = response["result"]["modes"]["availableModes"][1]["description"]
+        .as_str()
+        .expect("auto description");
+    assert!(
+        description.contains("Guarded Auto"),
+        "the descriptor names guarded auto: {description}"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_default_mode_is_not_elevated_by_a_client_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(Vec::new());
+    let mut harness = Harness::start(
+        factory(provider, Registry::new),
+        ServerOptions::new().with_default_mode(Mode::Manual),
+    );
+    let narrowed = harness
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "mode": "yolo",
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    assert_eq!(
+        narrowed["result"]["modes"]["currentModeId"],
+        json!("manual"),
+        "a client mode request cannot elevate the resolved default"
+    );
+
+    let bad = harness
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "mode": "fast",
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    assert_eq!(bad["error"]["code"], json!(-32602));
+    assert_eq!(
+        bad["error"]["data"]["mode"],
+        json!("must be manual, auto or yolo")
+    );
+}
+
+#[tokio::test]
+async fn a_configured_or_project_mode_cap_refuses_elevation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(Vec::new());
+    let cap = Arc::new(|_cwd: &Path| {
+        Ok(ProjectPolicy {
+            mode: Some(Mode::Manual),
+            read_only: false,
+        })
+    });
+    let mut harness = Harness::start(
+        factory(provider, Registry::new),
+        ServerOptions::new()
+            .with_mode_cap(Some(Mode::Auto))
+            .with_project_policy(Some(cap)),
+    );
+    let response = harness
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().to_str().expect("utf-8"), "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(
+        response["result"]["modes"]["currentModeId"],
+        json!("manual")
+    );
+    let session = response["result"]["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+
+    let elevated = harness
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session, "modeId": "auto" }),
+        )
+        .await;
+    assert_eq!(elevated["error"]["code"], json!(-32602));
+    assert_eq!(
+        elevated["error"]["message"],
+        json!("session policy restricts the mode to manual")
+    );
+
+    let config = harness
+        .call(
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": "mode", "value": "auto" }),
+        )
+        .await;
+    assert_eq!(config["error"]["code"], json!(-32602));
+
+    let narrowed = harness
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session, "modeId": "manual" }),
+        )
+        .await;
+    assert_eq!(narrowed["result"], json!({}));
+
+    let invalid_project = Arc::new(|_cwd: &Path| Err("bad toml".to_owned()));
+    let mut falling_back = Harness::start(
+        factory(Scripted::new(Vec::new()), Registry::new),
+        ServerOptions::new().with_project_policy(Some(invalid_project)),
+    );
+    let fallback = falling_back
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().to_str().expect("utf-8"), "mcpServers": [] }),
+        )
+        .await;
+    assert_eq!(
+        fallback["result"]["modes"]["currentModeId"],
+        json!("manual"),
+        "a malformed project file caps the session at manual"
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_session_refuses_workspace_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn("w1", "write_file", r#"{"path":"a.txt","content":"hi"}"#),
+        text_turn("done"),
+    ]);
+    let mut harness = Harness::start(factory(provider, Registry::new), ServerOptions::new());
+    let response = harness
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "readOnly": true,
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    let session = response["result"]["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let start = harness.mark();
+    run_prompt(&mut harness, &session, "write it").await;
+    assert!(
+        !dir.path().join("a.txt").exists(),
+        "a read-only session must not write"
+    );
+    let updates = harness.updates_since(start, "tool_call_update");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["params"]["update"]["status"], json!("failed"));
+
+    let project_read_only = Arc::new(|_cwd: &Path| {
+        Ok(ProjectPolicy {
+            mode: None,
+            read_only: true,
+        })
+    });
+    let provider = Scripted::new(vec![
+        tool_turn("w2", "write_file", r#"{"path":"b.txt","content":"hi"}"#),
+        text_turn("done"),
+    ]);
+    let mut harness = Harness::start(
+        factory(provider, Registry::new),
+        ServerOptions::new().with_project_policy(Some(project_read_only)),
+    );
+    let session = new_session(&mut harness, dir.path()).await;
+    run_prompt(&mut harness, &session, "write it").await;
+    assert!(
+        !dir.path().join("b.txt").exists(),
+        "a read-only project must not write"
+    );
+}
+
+#[tokio::test]
+async fn a_server_write_restriction_carries_into_the_agent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn("w3", "write_file", r#"{"path":"c.txt","content":"hi"}"#),
+        text_turn("done"),
+    ]);
+    let mut harness = Harness::start(
+        factory(provider, Registry::new),
+        ServerOptions::new().with_writes(WriteAccess::Deny),
+    );
+    let session = new_session(&mut harness, dir.path()).await;
+    run_prompt(&mut harness, &session, "write it").await;
+    assert!(!dir.path().join("c.txt").exists());
 }

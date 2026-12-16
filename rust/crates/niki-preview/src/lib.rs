@@ -465,6 +465,10 @@ impl Page {
         state: State,
     ) -> Result<Self, PreviewError> {
         let mut command = Command::new("/bin/sh");
+        // A headless browser reads pages and screenshots the workspace; it
+        // does not need a provider key, and the pipe transport works without
+        // one.
+        niki_exec::filter_host_env(&mut command);
         // Chrome's pipe transport reads fd 3 and writes fd 4. `sh` duplicates
         // our stdin and stdout onto those descriptors; no unsafe code and no
         // WebSocket handshake are needed.

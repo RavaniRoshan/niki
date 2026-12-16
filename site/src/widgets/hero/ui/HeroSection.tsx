@@ -151,7 +151,7 @@ export function HeroSection({
 
         <div
           ref={heroCopyRef}
-          className="min-w-0 flex flex-col justify-center items-center text-center px-5 sm:px-8 pt-28 pb-16 sm:pt-32 sm:pb-20 lg:pt-36 lg:pb-24"
+          className="min-w-0 flex flex-col justify-center items-center text-center px-5 sm:px-8 pt-[148px] pb-16 sm:pt-[164px] sm:pb-20 lg:pt-[180px] lg:pb-24"
         >
           {/* 1. Centered Interactive Eyebrow Switcher */}
           <div ref={switcherRef} className="hero-seq-eyebrow relative inline-flex flex-col items-center">

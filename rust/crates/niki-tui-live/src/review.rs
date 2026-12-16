@@ -45,6 +45,10 @@ pub struct Review<'a> {
     pub checks: &'a [CheckRecord],
     /// The app's edit serial, so a check can be called stale.
     pub edit_serial: u64,
+    /// The tree digest now, so a check whose tree moved since it ran (an
+    /// external edit or a branch switch) reads stale, and one without a
+    /// comparable digest reads unverified.
+    pub tree_digest: Option<&'a str>,
     /// The command an approval is waiting for, when one is.
     pub decision: Option<&'a str>,
     /// The home path to redact, when the platform has one.
@@ -79,6 +83,11 @@ pub fn render(review: &Review<'_>) -> String {
     ));
 
     let stale = stale_checks(review.checks, review.edit_serial).count();
+    let unverified_tree = review
+        .checks
+        .iter()
+        .filter(|check| check.stale_against(review.tree_digest))
+        .count();
     match (review.scope, review.changes) {
         (Some(scope), Some(changes)) => {
             let hunks: usize = changes.entries.iter().map(|entry| entry.hunks.len()).sum();
@@ -91,7 +100,7 @@ pub fn render(review: &Review<'_>) -> String {
         _ => out.push_str("Changes: none collected\n"),
     }
     out.push_str(&format!(
-        "Checks: {} recorded · {stale} stale\n",
+        "Checks: {} recorded · {stale} stale after an edit · {unverified_tree} against a changed or unknown tree\n",
         review.checks.len()
     ));
     out.push_str(
@@ -528,6 +537,7 @@ mod tests {
             tail: tail.to_owned(),
             assertions: None,
             edit_serial: serial,
+            tree_digest: None,
         }
     }
 
@@ -550,6 +560,7 @@ mod tests {
             anchor_state: "not pinned",
             checks,
             edit_serial: 4,
+            tree_digest: None,
             decision,
             home: Some("/home/ana"),
         }

@@ -101,6 +101,7 @@ impl StatusScript {
         self.stop_running();
 
         let mut command = Command::new(&self.program);
+        niki_exec::filter_host_env(&mut command);
         command
             .args(&self.args)
             .env("COLUMNS", columns.to_string())

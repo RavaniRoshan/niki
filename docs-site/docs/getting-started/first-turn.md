@@ -37,11 +37,12 @@ niki
 ```
 
 The session starts in the current directory, or in `--root <PATH>`. Type a
-request and press <kbd>Enter</kbd>. Niki reads the repository, proposes a tool
-call, and asks before a shell command that is not on the allow-list. A built-in
-file write asks in Manual and runs unattended in Auto only when the target
-resolves inside the workspace; see [Permissions](/permissions) for the exact
-gate.
+request and press <kbd>Enter</kbd>. Niki reads the repository and proposes tool
+calls. New sessions start in guarded Auto: workspace file edits and simple
+classified local `cargo` checks run, while anything else — a shell command
+that is not on the allow-list, a write outside the workspace, a network fetch
+— asks first. Pass `--mode manual` to ask before every gated action, or see
+[Permissions](/permissions) for the exact gate and the policy caps.
 
 `niki` with no `-n` opens the full-screen app and must have a terminal. When
 stdout is not a terminal, use `-n`:
@@ -61,7 +62,7 @@ The turn options:
 | `--model <PROVIDER:MODEL>` | Select the model. Defaults to `[models].default`. |
 | `--config <PATH>` | Config file. Defaults to `$NIKI_HOME/config.toml`, else `~/.niki/config.toml`. |
 | `--root <PATH>` | Workspace root. Defaults to the current directory. |
-| `--mode <MODE>` | `manual`, `auto`, or `yolo`. Default `manual`. |
+| `--mode <MODE>` | `manual`, `auto`, or `yolo`. Default `auto` (guarded). |
 | `--allow <SPEC>` | Comma-separated shell allow-list, e.g. `"git*,cargo*"`. |
 | `--read-only` | Refuse the file tools' writes in every mode. Shell still follows `--mode` and `--allow`. |
 | `--max-steps <N>` | Model turns allowed. Default 40. |
@@ -78,7 +79,8 @@ The turn options:
 
 `-q` is accepted as an alias for `--quiet`. An unknown option, a missing value,
 or a positional argument is an error; the prompt is always passed with `-n`.
-An unknown `--mode` is a warning, and the run continues in `manual`.
+An unknown `--mode` is an error: the run does not start, so a typo cannot
+silently change your approval mode.
 
 ## Exit status
 
@@ -107,6 +109,8 @@ Type these in the composer. This is a short list; `/help` and the
 | `/drafts` | Recall or remove a parked draft. |
 | `/receipt` | List what the draft will send, item by item, and remove one attachment. |
 | `/recipe` | Save the draft as a workspace exercise with a printed verification command; recall or delete one. |
+| `/goal` | Start a bounded goal with criteria lines (`C1: …`), show its criteria, or `/goal stop` to close it. See [Niki Duo](/duo). |
+| `/duo` | Experimental pair control surface: start a goal with the planner lane, show status, or `sleep`/`wake`/`stop`. See [Niki Duo](/duo). |
 | `/skills` | List project and user skills. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |

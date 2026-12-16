@@ -4,6 +4,7 @@
 //! [`App`] and [`WorkerHandle`], so the interesting behaviour is tested without
 //! one.
 
+use std::collections::VecDeque;
 use std::io::{self, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +44,9 @@ const IDLE_WAIT: Duration = Duration::from_secs(60);
 const STATUS_SCRIPT_WAIT: Duration = Duration::from_millis(50);
 /// How often an idle loop checks for a finished `/diff` collection.
 const DIFF_WAIT: Duration = Duration::from_millis(20);
+/// How often an idle loop checks for a finished document load. The plan's
+/// bound: a load's answer is on screen within two seconds without a keypress.
+const FILE_WAIT: Duration = Duration::from_millis(100);
 /// Most lines the conversation leaves in the terminal when the app closes.
 const EXIT_RECORD_LINES: usize = 400;
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
@@ -232,8 +236,9 @@ struct Supervised {
     reply: Option<oneshot::Sender<Approval>>,
     question_reply: Option<std::sync::mpsc::Sender<Result<AskAnswer, AskError>>>,
     batch: TextBatcher,
-    /// A write-capable submit held until no other same-root session writes.
-    held: Option<Command>,
+    /// Write-capable work waiting for the root's writer permit, in the order it
+    /// was submitted. The first entry holds the permit.
+    held: VecDeque<Command>,
     /// Whether this slot's worker is running a submitted turn. Tracked here
     /// as well as in the view, so the write gate holds even when a submit
     /// reaches the supervisor without the composer's usual bookkeeping.
@@ -282,7 +287,7 @@ impl SessionSupervisor {
                 reply: None,
                 question_reply: None,
                 batch: TextBatcher::new(),
-                held: None,
+                held: VecDeque::new(),
                 busy: false,
             }],
             active: 0,
@@ -295,6 +300,23 @@ impl SessionSupervisor {
     #[must_use]
     pub fn session_count(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// The active session's worker handle, for hosts and tests that must stop
+    /// or inspect a worker directly.
+    #[must_use]
+    pub fn active_worker(&self) -> &WorkerHandle {
+        &self.sessions[self.active].worker
+    }
+
+    /// Replace one session's worker, the way a recovery restarts it. The old
+    /// handle is dropped, which asks its thread to stop.
+    pub fn replace_worker(&mut self, index: usize, worker: WorkerHandle) {
+        let slot = &mut self.sessions[index];
+        slot.worker = worker;
+        slot.busy = false;
+        slot.reply = None;
+        slot.question_reply = None;
     }
 
     /// The drawn session's index.
@@ -348,6 +370,7 @@ impl SessionSupervisor {
         &mut self,
         history: Vec<Message>,
         stored: Vec<niki_session::Message>,
+        report: niki_agent::ReplayReport,
         evidence: Option<String>,
         label: &str,
     ) -> bool {
@@ -389,7 +412,14 @@ impl SessionSupervisor {
             Some(text) => app.seed_evidence(text, label),
             None => {
                 if !stored.is_empty() {
-                    app.seed_history(&stored);
+                    // One restore operation, the one `/resume` runs: the side
+                    // view warns about unfinished calls and missing media
+                    // instead of replaying a stopped call as if it finished.
+                    let id = label
+                        .strip_prefix("snapshot of ")
+                        .unwrap_or_default()
+                        .to_owned();
+                    app.restore_stored(&id, &stored, &report);
                 }
                 app.transcript.push_notice(format!("side session: {label}"));
             }
@@ -397,13 +427,16 @@ impl SessionSupervisor {
         if !history.is_empty() {
             worker.load_history(history);
         }
+        if let Some(mode) = app.take_pending_mode() {
+            worker.set_mode(mode);
+        }
         self.sessions.push(Supervised {
             app,
             worker,
             reply: None,
             question_reply: None,
             batch: TextBatcher::new(),
-            held: None,
+            held: VecDeque::new(),
             busy: false,
         });
         self.active = self.sessions.len() - 1;
@@ -431,7 +464,7 @@ impl SessionSupervisor {
                 let app = self.active_app();
                 app.session_seed(id)
             };
-            if let Some((stored, history, seed_cwd)) = seeded {
+            if let Some((stored, history, seed_cwd, report)) = seeded {
                 let (model, mode, cwd) = {
                     let app = self.active_app();
                     (
@@ -455,11 +488,18 @@ impl SessionSupervisor {
                     let (mut app, worker) = factory.create(seed);
                     app.set_supervised(true);
                     app.set_processes(worker.processes());
-                    app.seed_history(&stored);
+                    // One restore operation, the one `/resume` runs: the
+                    // seeded view warns about unfinished calls and missing
+                    // media and reuses the saved view state, exactly as a
+                    // reloaded view does.
+                    app.restore_stored(id, &stored, &report);
                     app.transcript
                         .push_notice(format!("resumed {id} as a live session"));
                     if !history.is_empty() {
                         worker.load_history(history);
+                    }
+                    if let Some(mode) = app.take_pending_mode() {
+                        worker.set_mode(mode);
                     }
                     self.sessions.push(Supervised {
                         app,
@@ -467,7 +507,7 @@ impl SessionSupervisor {
                         reply: None,
                         question_reply: None,
                         batch: TextBatcher::new(),
-                        held: None,
+                        held: VecDeque::new(),
                         busy: false,
                     });
                     self.active = self.sessions.len() - 1;
@@ -481,12 +521,20 @@ impl SessionSupervisor {
         };
         if let Command::LoadHistory(messages) = command {
             self.sessions[self.active].worker.load_history(messages);
+            if let Some(mode) = self.sessions[self.active].app.take_pending_mode() {
+                self.sessions[self.active].worker.set_mode(mode);
+            }
         }
         true
     }
 
     /// Whether a write-capable turn in `index` must wait for another
     /// same-root session's running turn.
+    ///
+    /// Only a writer that actually holds the permit blocks others: a busy
+    /// session (its turn is running), or one with a running background
+    /// process, which owns the workspace for its lifetime. Queued work waits
+    /// without holding anything, so waiters never block each other.
     fn write_conflict(&self, index: usize) -> bool {
         let me = &self.sessions[index];
         if me.app.status.writes == niki_policy::WriteAccess::Deny {
@@ -494,51 +542,72 @@ impl SessionSupervisor {
         }
         self.sessions.iter().enumerate().any(|(other, slot)| {
             other != index
-                && (slot.busy || slot.app.status.turn.is_busy())
                 && slot.app.status.writes != niki_policy::WriteAccess::Deny
                 && same_root(&slot.app.status.cwd, me.app.status.cwd.as_str())
+                && (slot.busy || slot.app.status.turn.is_busy() || slot.app.has_running_processes())
         })
     }
 
-    /// Send a submit/shell command to one session's worker, holding it
-    /// while a same-root writer runs.
-    fn dispatch_to(&mut self, index: usize, command: Command) {
+    /// Send a submit/shell command to one session's worker, queueing it
+    /// while another same-root writer holds the permit. Returns whether the
+    /// command reached a live worker.
+    fn dispatch_to(&mut self, index: usize, command: Command) -> bool {
+        let held = self.write_conflict(index);
+        let dead = match &command {
+            Command::Submit(_) | Command::SubmitImages { .. } => {
+                !self.sessions[index].worker.alive()
+            }
+            _ => false,
+        };
+        if dead {
+            // The worker thread is gone; report the lost prompt instead of
+            // queueing it for a worker that will never drain the queue.
+            if let Command::Submit(text) | Command::SubmitImages { text, .. } = &command {
+                self.sessions[index].app.transcript.push_error(format!(
+                    "the worker stopped; this prompt was not sent: {text}"
+                ));
+            }
+            return false;
+        }
+        if held {
+            self.sessions[index].held.push_back(command);
+            return true;
+        }
         match command {
             Command::Submit(prompt) => {
                 self.sessions[index].busy = true;
-                if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::Submit(prompt));
-                } else {
-                    self.sessions[index].worker.submit(prompt);
-                }
+                self.sessions[index].worker.submit(prompt)
             }
             Command::SubmitImages { text, images } => {
                 self.sessions[index].busy = true;
-                if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::SubmitImages { text, images });
-                } else {
-                    self.sessions[index].worker.submit_with_images(text, images);
-                }
+                self.sessions[index].worker.submit_with_images(text, images)
             }
             Command::Shell(command) => {
-                if self.write_conflict(index) {
-                    self.sessions[index].held = Some(Command::Shell(command));
-                } else {
-                    let cwd = PathBuf::from(self.sessions[index].app.status.cwd.clone());
-                    self.sessions[index].worker.shell(command, cwd);
-                }
+                let cwd = PathBuf::from(self.sessions[index].app.status.cwd.clone());
+                self.sessions[index].worker.shell(command, cwd)
             }
-            _ => {}
+            _ => true,
         }
     }
 
-    /// Release held submits whose same-root writer finished.
+    /// Release queued work whose same-root writer finished.
+    ///
+    /// Queue order is submission order: the head of each root's queue runs
+    /// before anything behind it. A released submit takes the permit before
+    /// its worker is asked, so a later waiter still sees a running writer.
     fn release_held(&mut self) -> bool {
         let mut released = false;
         for index in 0..self.sessions.len() {
-            if self.sessions[index].held.is_some() && !self.write_conflict(index) {
-                let command = self.sessions[index].held.take().expect("checked");
-                self.dispatch_to(index, command);
+            while let Some(command) = self.sessions[index].held.front().cloned() {
+                if self.write_conflict(index) {
+                    break;
+                }
+                self.sessions[index].held.pop_front();
+                if !self.dispatch_to(index, command) {
+                    // The worker died while its work was queued; the rest of
+                    // this queue would land the same way.
+                    break;
+                }
                 released = true;
             }
         }
@@ -632,6 +701,17 @@ impl SessionSupervisor {
                 self.sessions[index].app.apply(event);
                 changed = true;
             }
+            if self.sessions[index].busy && !self.sessions[index].worker.alive() {
+                // The worker thread is gone; no Finished event can arrive, so
+                // free the session here instead of leaving it busy forever.
+                self.sessions[index].busy = false;
+                self.sessions[index].reply = None;
+                self.sessions[index].question_reply = None;
+                let _ = self.sessions[index]
+                    .app
+                    .finish(Err("the worker stopped; its turn is unfinished".to_owned()));
+                changed = true;
+            }
         }
         if self.release_held() {
             changed = true;
@@ -658,6 +738,10 @@ impl SessionSupervisor {
             Command::Cancel => {
                 self.sessions[index].reply = None;
                 self.sessions[index].question_reply = None;
+                // A cancel stops the running turn and retracts anything still
+                // queued: a held submission must never start because the
+                // writer it waited for finished after the person gave up.
+                self.sessions[index].held.clear();
                 self.sessions[index].worker.cancel();
                 Routed::None
             }
@@ -730,6 +814,9 @@ impl SessionSupervisor {
             }
             Command::LoadHistory(messages) => {
                 self.sessions[index].worker.load_history(messages);
+                if let Some(mode) = self.sessions[index].app.take_pending_mode() {
+                    self.sessions[index].worker.set_mode(mode);
+                }
                 Routed::None
             }
             Command::SwitchSession(id) => {
@@ -739,10 +826,11 @@ impl SessionSupervisor {
             Command::OpenSide {
                 history,
                 stored,
+                report,
                 evidence,
                 label,
             } => {
-                self.open_side(history, stored, evidence, &label);
+                self.open_side(history, stored, report, evidence, &label);
                 Routed::None
             }
             Command::Copy(text) => Routed::Copy(text),
@@ -756,8 +844,7 @@ impl SessionSupervisor {
     /// directly.
     pub fn submit_active(&mut self, prompt: String) -> bool {
         let index = self.active;
-        self.dispatch_to(index, Command::Submit(prompt));
-        true
+        self.dispatch_to(index, Command::Submit(prompt))
     }
 
     /// Save every live view and stop every worker, for a quit.
@@ -772,6 +859,28 @@ impl SessionSupervisor {
 fn session_label(app: &App) -> String {
     app.session_id()
         .map_or_else(|| "side session".to_owned(), str::to_owned)
+}
+
+/// How long one pass of the event loop waits for input.
+///
+/// A turn animates on its own clock; a `/diff` collection, a document load
+/// and a `[status_line]` program each answer through a poll, so each gets a
+/// wait short enough that its answer reaches the screen without a keypress.
+/// An idle screen sleeps the full idle period and redraws nothing.
+fn idle_wait(busy: bool, pending: bool, loading: bool, script: bool) -> Duration {
+    if busy {
+        motion::LOADING_INTERVAL
+    } else if pending {
+        DIFF_WAIT
+    } else if loading {
+        // A document load must land without a keypress: poll it on its
+        // own clock instead of sleeping the idle period away.
+        FILE_WAIT
+    } else if script {
+        STATUS_SCRIPT_WAIT
+    } else {
+        IDLE_WAIT
+    }
 }
 
 fn same_root(left: &str, right: &str) -> bool {
@@ -796,6 +905,7 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
         let mut changed = supervisor.drain();
         let mut any_busy = false;
         let mut any_pending = false;
+        let mut any_loading = false;
         for slot in &mut supervisor.sessions {
             if slot.app.status.turn.is_busy() {
                 slot.app.tick();
@@ -803,10 +913,12 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
                 changed = true;
             }
             any_pending |= slot.app.diff_pending() || slot.app.takes_running();
+            any_loading |= slot.app.files_loading();
             if slot.app.poll_diff()
                 || slot.app.poll_takes()
                 || slot.app.poll_file()
                 || slot.app.poll_active_file_stale()
+                || slot.app.poll_checks_tree()
             {
                 changed = true;
             }
@@ -832,15 +944,12 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
             show_title(supervisor.active_app(), &mut title);
         }
 
-        let wait = if any_busy {
-            motion::LOADING_INTERVAL
-        } else if any_pending {
-            DIFF_WAIT
-        } else if supervisor.active_app().status_script_pending() {
-            STATUS_SCRIPT_WAIT
-        } else {
-            IDLE_WAIT
-        };
+        let wait = idle_wait(
+            any_busy,
+            any_pending,
+            any_loading,
+            supervisor.active_app().status_script_pending(),
+        );
         if !event::poll(wait)? {
             continue;
         }
@@ -947,6 +1056,29 @@ fn exit_code(app: &App) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_load_wakes_the_idle_loop_within_two_seconds() {
+        assert_eq!(
+            idle_wait(false, false, true, false),
+            FILE_WAIT,
+            "a load in flight must be polled on its own clock"
+        );
+        assert!(
+            FILE_WAIT <= Duration::from_secs(2),
+            "the plan's bound: a load is on screen within two seconds, without a keypress"
+        );
+        // The other states keep their own clocks.
+        assert_eq!(
+            idle_wait(true, false, false, false),
+            motion::LOADING_INTERVAL
+        );
+        assert_eq!(idle_wait(false, true, false, false), DIFF_WAIT);
+        assert_eq!(idle_wait(false, false, false, true), STATUS_SCRIPT_WAIT);
+        assert_eq!(idle_wait(false, false, false, false), IDLE_WAIT);
+        // Precedence: a running turn beats everything else.
+        assert_eq!(idle_wait(true, true, true, true), motion::LOADING_INTERVAL);
+    }
 
     #[test]
     fn the_screen_enables_bracketed_paste_and_disables_it_on_the_way_out() {

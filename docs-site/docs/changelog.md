@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 8632f5089d7ef4cb9345d4783f9318c4f79ce21f55a194c16d96dc26211cfdc7
+  source-sha256: 5c5d7655c27b0d3321391030f2595bcdd62a8db47d2468caf1d3a804cc521a16
 -->
 # Changelog
 
@@ -13,8 +13,81 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
 
+## [2.11.0-beta.1] - 2026-12-16
+
 ### Added
 
+- Guarded Auto is now the default approval mode across the headless run, the
+  full-screen app and ACP. Auto allows workspace file edits and simple
+  classified local `cargo` checks (`test`, `fmt`, `check`, `clippy`, `build`
+  with safe flags — never shell operators, quotes, manifest overrides or
+  environment assignments) and asks for everything else; an unknown `--mode`
+  is now a visible error. One effective-policy resolver with provenance
+  combines the built-in default, explicit user pins, configured
+  `[permissions].mode`, workspace `.niki/permissions.toml` (`mode`,
+  `read_only`) and `--read-only`/restricted execution. Configured and project
+  layers are caps that can only narrow, a malformed project file warns and
+  caps the session at Manual, and model assessments can only narrow behavior or
+  request review. New sessions show a one-time migration notice, the status bar
+  keeps the effective mode visible, `/manual` overrides at any time, and a
+  pinned mode is saved with the session view and restored on resume under any
+  cap. ACP sessions start from the resolved default, accept narrowing `mode`
+  and `readOnly` fields, and reject elevation past a configured or project cap.
+  Headless runs report consent that cannot be collected as structured data:
+  `blocked_actions` in `--output-format json`, `blocked_action` events in
+  `jsonl`, and `mode` in the JSON object. Read-only and restricted-execution
+  restrictions are retained.
+- Optional decision models: `[duo.decision]` configures a small,
+  stateless, tool-free model that either peer can ask for a bounded routine
+  judgment (deduplicating suggestions, ranking evidence, classifying a
+  question or routing a finding). The router sends only sanitized
+  candidate, label and evidence ids, validates every structured reply
+  against the request — rejecting unknown ids, ungrounded evidence, extra
+  instructions, stale revisions and oversized output — caches by task,
+  input digest, model and policy revision, charges calls to the initiating
+  role inside its own allowance, never routes authorization decisions, and
+  returns control to the peer on abstention, invalid output, timeout or two
+  consecutive failures. It is disabled by default; with routing off both
+  agents work with the ordinary configured model alone. The app validates this
+  block at startup; the turn-loop call site arrives with the second worker.
+- The Duo terminal: `@planner` and `@coder` address either lane from the
+  composer, each target keeps its own draft and cursor across switches and
+  resizes, and a handoff line records the newest update. `/duo <outcome>`
+  starts a goal with the planner lane enabled behind an explicit experimental
+  warning naming the allowance and that online research stays off; `/duo` shows
+  status, `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the
+  planner lane, whose decision history survives sleep and resume. Sending to the
+  planner while it is not running answers with a notice instead of steering the
+  Coder. The live second worker that runs planner turns is the next step; this
+  beta ships the control surface and planning state machine.
+- The Duo planning half: a decision policy, a restricted planner role and
+  typed peer messages. Decisions are classified (routine, meaningful,
+  architecture, authority) and carry an authorized default; on silence a
+  reversible class applies its default and records the choice as
+  `auto_default`, while an authority class never executes without a real
+  answer — a notice with rationale and change window publishes before the
+  first affected commitment. The planner role is read-only by
+  construction: its registry is the evidence tools only, every mutating,
+  shell, delegation and web tool is refused by name at dispatch, and the
+  role cannot be widened by model output or session state. Peer messages
+  travel as typed, attributed envelopes (work proposals, asks, replies,
+  decision notices, evidence deltas) delivered once per event id and
+  rendered at the recipient's next request boundary as a marked block —
+  never as a user turn. The planner sleeps when nothing useful is left
+  (two idle turns stop a line), a manual sleep persists until an explicit
+  wake, and a sleeping lane makes zero model calls. All of it is exercised
+  without a provider against scripted fixtures.
+- `/goal <outcome>` runs a bounded goal inside the session. Lines shaped
+  `C1: what must be true` under the outcome are its criteria; the turn
+  report ends each turn with an `unmet:` line, and the session keeps
+  working through the criteria on its own — the next turn starts itself
+  from a fresh continuation prompt until every criterion holds with
+  evidence, two failed turns in a row stop the loop, and a cancel stops
+  the goal for good. `/goal` alone shows the criteria and what is still
+  unmet; `/goal stop` closes the goal. The record persists in the session
+  store alongside the transcript, so a restart can read the active goal
+  and its event log back. This is the Solo half of the Duo plan's goal
+  record; the second lane arrives later.
 - Resizable workspace panes and an activity dock. The rail, inspector and
   dock boundaries drag with the pointer and resize from the keyboard
   (`F2`/`Alt+R`, arrows to move, `Enter` to keep, `Esc` to put the starting
@@ -95,11 +168,107 @@ The product is a single Rust binary, distributed as one archive per platform.
   `context:` notice, and later requests are shrunk against it before they are
   sent, so a cap below the published figure costs one refusal instead of one
   per long turn.
+- Dependencies are reviewed on a schedule, not only in pull requests.
+  Dependabot now watches the Rust workspace weekly (grouped compatible
+  updates, `dependencies` label) beside the npm ecosystems, and a new
+  `Dependency review` workflow re-runs the `cargo deny` advisory check every
+  Monday morning: a fetch failure or a found advisory fails the run
+  (`db-unreachable-or-advisories-found` in the summary), so a green scheduled
+  run always means the check passed against a fetched database. A note in
+  `rust/deny.toml` records the disposition process — every advisory row gets
+  an owner and a review date, is fixed or granted a time-limited exception,
+  and an unresolved advisory blocks a release. Both sites record their
+  expected package manager (`packageManager`) so a checkout uses the same
+  toolchain the gates do.
+- The release signal matches the shipped platforms. The CI `platforms` job
+  (macOS and Windows clippy + tests) is required in the aggregate instead of
+  advisory, every released archive now proves one real headless turn from the
+  installed binary (Windows and macOS x86_64 included, start-up-only before),
+  and CI plus the release `verify` job check the declared minimum toolchain
+  (1.89, read from `rust/Cargo.toml`) against the lockfile beside stable.
+  Workflow helper tests pin the required behavior and the publish job's
+  fail-on-failed-platform.
+- Permissions have one tested meaning across entry points. A capability
+  matrix in the policy crate states, per action class (reads, edits,
+  commands, network, integrations, questions), what each approval mode and
+  `--read-only` grant; the turn loop derives both tool discovery and the
+  invocation gate from it, so a tool the policy refuses (`--read-only`'s
+  file mutators) is not advertised to the model and cannot run. The
+  full-screen status card shows the row, and `niki -n --output-format json`
+  reports a `capabilities` object; restrictions survive model switches,
+  forks and resume because every rebuild re-applies the same session parts.
 
 ### Fixed
 
+- Child processes no longer inherit provider credentials. Every program Niki
+  starts — the shell tool, hooks, the `!` shell, the status line, the editor,
+  clipboard readers, MCP stdio servers, `/preview`'s browser and take
+  children — is stripped of provider key variables and credential-shaped
+  names (`*_API_KEY`, `*_TOKEN`, `*_SECRET`), on the host profile and inside
+  the restricted sandbox alike. `[execution].env_keep` in `config.toml`
+  forwards a named variable on purpose, and `niki doctor` still prints only
+  credential names, never values.
+- A worker thread that exits without finishing its turn is no longer a silent
+  void. Submitting a prompt to a dead worker now reports "the worker stopped;
+  this prompt was not sent" instead of dropping or queueing it, and a session
+  whose worker died mid-turn is freed on the next drain with its turn closed
+  as failed, instead of staying busy forever and holding the workspace's
+  writer permit.
+- Queued same-root writers no longer stall each other. A submission made
+  while another session in the same workspace was writing was marked busy
+  before it was held, so two waiting sessions each saw the other as the
+  running writer and neither ever started. Queued work now waits in a FIFO
+  queue without holding the writer permit, the permit moves to the next
+  submission when the running turn ends, and a session with a running
+  background process holds the workspace for the process's lifetime.
+- Cancelling a session retracts its queued submissions. A held prompt used to
+  dispatch anyway once the writer it waited for finished, running work the
+  person had already given up on.
+- A turn save is now all-or-nothing. The session store commits a turn's
+  transcript rows and the resume snapshot in one transaction
+  (`SessionStore::append_turn`): a save that fails midway leaves no rows, so a
+  partial transcript can no longer look like a complete turn on reopen, and a
+  retry after the fault is cleared writes the record once instead of
+  duplicating it. The turn stays marked unsaved on screen, with the draft and
+  transcript untouched.
+- A turn stopped by its step or output limit now closes as `incomplete`
+  everywhere: the terminal's closing line and title, the session journal
+  (`step_limit`/`max_tokens` instead of `end_turn`), the rail, and the
+  headless exit codes already used. A turn that ran out of steps or tokens
+  keeps its queued prompts instead of starting the next one, and the composer
+  draft stays for you to send. One shared stop classification
+  (`StopReason::kind`, `StopKind`) now feeds the terminal, the journal, the
+  JSON/JSONL output, the notify hook, delegated agents and editors, so every
+  surface names the same reason the loop reported.
 - A `task` or `tasks` child's hooks now receive the session's `session_id`;
   they were sent without one.
+- Resuming a saved session now rebuilds it through one restore operation
+  (`App::restore_stored`), the way `/resume` and a seeded side session both
+  use. The full reset list applies — unfinished-turn warning, workspace view
+  restore and resume notice included — so a session opened as a side view or
+  from the palette reads the same warnings and carries the same replay report
+  (`rows applied`, `images the store could not find`) as a resume from the
+  rail, instead of a shorter path that silently skipped them.
+- A document load that lands while the event loop idles now wakes the loop
+  within two seconds instead of waiting for a keypress. The idle wait
+  decision (`busy`, pending diff, loading document, status script) lives in
+  one tested function, and a load in flight polls on its own 100 ms clock.
+- A check's evidence now binds to the tree it ran against. Every shell check
+  records a digest of `git HEAD` and `git status` beside the edit serial, so
+  an external edit or a branch switch — which no edit serial sees — marks the
+  check stale in the checks pane (a red header asks for a rerun before the
+  result is trusted), in the detail line, and in the review summary's count.
+  A check whose working directory is outside a repository records no digest
+  and reads `unverified`: nothing can compare its inputs, so a bare exit is
+  never claimed as proof. The digest is probed when a check records and
+  refreshed by the run loop at most once a second; a frame never runs `git`.
+- `/debug` now shows where a turn's wall time went: total, provider first
+  output, shell process time over the turn's calls, and the session-store
+  commit — every number a clock the loop or the worker already kept, with
+  queue depth, document loads in flight and peak resident memory (Linux
+  `VmHWM`; "unknown" elsewhere). No conversation content is recorded; the
+  counters live in the screen's memory and print only when you run
+  `/debug`.
 
 ## [2.10.0] - 2026-12-02
 
@@ -758,7 +927,8 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Install-time dependencies beyond the binary itself. Existing `~/.niki`
   configuration, sessions, and skills are kept.
 
-[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.10.0...HEAD
+[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.11.0-beta.1...HEAD
+[2.11.0-beta.1]: https://github.com/RavaniRoshan/niki-agent/compare/v2.10.0...v2.11.0-beta.1
 [2.10.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.7.0...v2.8.0

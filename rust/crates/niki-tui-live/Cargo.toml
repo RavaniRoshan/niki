@@ -16,6 +16,7 @@ niki-commands = { path = "../niki-commands" }
 niki-config = { path = "../niki-config" }
 niki-exec = { path = "../niki-exec" }
 niki-fuzzy = { path = "../niki-fuzzy" }
+niki-goal = { path = "../niki-goal" }
 niki-policy = { path = "../niki-policy" }
 niki-provider = { path = "../niki-provider" }
 niki-render = { path = "../niki-render" }

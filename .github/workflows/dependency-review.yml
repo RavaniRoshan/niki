@@ -1,0 +1,77 @@
+# A scheduled dependency review that runs even in weeks without commits.
+#
+# `ci.yml` re-runs `cargo deny` on every pull request, but an advisory
+# published on an idle week would otherwise wait for the next change. This
+# workflow runs the same policy on a schedule and opens no pull request: it
+# reports, and a human fixes an advisory in its own change.
+#
+# Fail-closed: if the advisory databases cannot be fetched, the job fails
+# with `db-unreachable` in its output rather than reporting a clean check
+# against a stale or missing database.
+
+name: "Dependency review"
+
+on:
+  schedule:
+    # Mondays 06:23 UTC — a quiet hour, off the half-hour marks.
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: "🔒 RustSec advisories (cargo deny)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🛡️ cargo deny (fail closed)"
+        id: deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: rust/Cargo.toml
+          command: check advisories
+          arguments: --config rust/deny.toml
+        # The action's failure is re-examined below: an unreachable advisory
+        # service must not read as a clean pass.
+        continue-on-error: true
+
+      - name: "🔎 Classify the result (fail closed on an unreachable database)"
+        if: always()
+        env:
+          DENY_OUTCOME: ${{ steps.deny.outcome }}
+        run: |
+          set -euo pipefail
+          # A clean run must have had a database to check against: the job
+          # fails when the fetch failed, so a scheduled green never hides a
+          # week without advisory data.
+          if [ "$DENY_OUTCOME" != "success" ]; then
+            echo "db-unreachable-or-advisories-found" >> "$GITHUB_STEP_SUMMARY"
+            echo "cargo deny advisories finished as '$DENY_OUTCOME'; treat as failed until re-run" >&2
+            exit 1
+          fi
+          echo "advisory check passed with a fetched database"
+          echo "review-date=$(date -u +%F)" >> "$GITHUB_STEP_SUMMARY"
+
+  actions:
+    name: "♻️ GitHub Actions currency"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🔎 List the pinned actions and their versions"
+        run: |
+          set -euo pipefail
+          # Dependabot proposes the updates (monthly, grouped); this job only
+          # reports what is pinned today, so a stale pin is visible in the
+          # run log without any third-party tool.
+          grep -rn "uses:" .github/workflows/ | sort
+          echo "review-date=$(date -u +%F)" >> "$GITHUB_STEP_SUMMARY"

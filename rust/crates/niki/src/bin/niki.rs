@@ -27,7 +27,7 @@ use niki_config::{Config, McpTransport, Protocol, config_home};
 use niki_hooks::{Event, HookRunner, Hooks, Loaded, Notify};
 use niki_mcp::ToolBridge;
 use niki_provider::{
-    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy,
+    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy, StopKind,
     StopReason,
 };
 use niki_render::DiffTheme;
@@ -87,7 +87,8 @@ OPTIONS:
     --config <PATH>       Config file (default: $NIKI_HOME/config.toml, else
                           ~/.niki/config.toml)
     --root <PATH>         Workspace root (default: the current directory)
-    --mode <MODE>         manual, auto or yolo (default: manual)
+    --mode <MODE>         manual, auto or yolo (default: auto; use manual to
+                          ask before each action)
     --allow <SPEC>        Comma-separated shell allow-list, e.g. \"git*,cargo*\"
     --read-only           Refuse the file tools' writes in every mode; shell
                           still follows --mode and --allow
@@ -211,6 +212,7 @@ fn run(args: Vec<String>) -> Result<i32> {
         .unwrap_or_else(|| config_home().join("config.toml"));
     let config =
         Config::load(&config_path).with_context(|| format!("read {}", config_path.display()))?;
+    install_env_policy(&config);
 
     if let Some(prompt) = options.prompt.clone() {
         headless(options, &config, &config_path, prompt)
@@ -219,6 +221,28 @@ fn run(args: Vec<String>) -> Result<i32> {
     } else {
         screen(options, config, config_path)
     }
+}
+
+/// Teach the process-wide child-environment filter what must not leak.
+///
+/// Called once after config load, before any entry point spawns a child: the
+/// shell tool, hooks, `!` shell, status line, editor, clipboard readers, MCP
+/// stdio servers and take children all strip the names registered here. The
+/// configured set comes from every provider this config can resolve — the key
+/// variable each block names, plus the variable the provider's name would
+/// imply — and the keep list is `[execution].env_keep`.
+fn install_env_policy(config: &Config) {
+    let mut configured: Vec<String> = Vec::new();
+    for name in config.provider_names() {
+        let Some(provider) = config.provider(&name) else {
+            continue;
+        };
+        if let Some(key_env) = provider.api_key_env.clone() {
+            configured.push(key_env);
+        }
+        configured.push(niki_config::edit::env_name(&name));
+    }
+    niki_exec::set_credential_env_names(&configured, &config.env_keep);
 }
 
 /// `niki mcp …`: edit the MCP servers in `config.toml`.
@@ -843,9 +867,21 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     }
 
     let images = load_images(&options.images)?;
-    let mode = mode(options.mode.as_deref());
+    let (policy, policy_warnings) = resolve_entry_policy(&options, config, &ctx.root, execution)?;
+    for warning in &policy_warnings {
+        eprintln!("niki: warning: {}", sanitize_terminal(warning));
+    }
+    if let Some(notice) = policy.migration_notice()
+        && !options.quiet
+    {
+        eprintln!("niki: {notice}");
+    }
+    let mode = policy.mode;
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
-    let writes = write_access(options.read_only);
+    let writes = policy.writes;
+    // Reported in the `--json` object after the turn: captured before the
+    // policy parts move into the delegation and the agent.
+    let capabilities = capabilities_json(mode, writes, &allow);
     let settings = agent_config(&options, &spec, &skills, &instructions)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1048,6 +1084,19 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
             })
             .await;
 
+        let blocked_actions: Vec<serde_json::Value> = agent
+            .blocked_actions()
+            .iter()
+            .map(|blocked| {
+                json!({
+                    "tool": blocked.tool,
+                    "action": blocked.action,
+                    "mode": blocked.mode.label(),
+                    "reason": blocked.reason,
+                })
+            })
+            .collect();
+
         // A call whose end never arrived is unknown, not failed: the journal
         // says so and nothing is replayed.
         if let (Some(store), Some(session)) = (&store, &session) {
@@ -1093,6 +1142,9 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
             Ok(outcome) => outcome,
             Err(error) => {
                 if jsonl {
+                    for blocked in &blocked_actions {
+                        stream.blocked_action(&mut out, blocked);
+                    }
                     stream.error(&mut out, &format!("{error:#}"));
                     stream.end(
                         &mut out,
@@ -1108,6 +1160,9 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         };
 
         if jsonl {
+            for blocked in &blocked_actions {
+                stream.blocked_action(&mut out, blocked);
+            }
             stream.end(
                 &mut out,
                 stop_label(&outcome.stop),
@@ -1139,11 +1194,21 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                     "tools": audit.tool_count,
                     "total": audit.total_tokens(),
                 },
+                "mode": mode.label(),
+                "capabilities": capabilities,
+                "blocked_actions": blocked_actions,
                 "stop": stop_label(&outcome.stop),
                 "session": session.as_ref().map(SessionId::as_str),
             });
             let _ = writeln!(out, "{value}");
         } else {
+            if !quiet {
+                for blocked in &blocked_actions {
+                    if let Ok(text) = serde_json::to_string(blocked) {
+                        eprintln!("niki: blocked action: {text}");
+                    }
+                }
+            }
             let _ = writeln!(out);
         }
         let _ = out.flush();
@@ -1333,21 +1398,30 @@ fn record(
 
 /// Why the turn ended, in the JSON output's vocabulary.
 fn stop_label(stop: &StopReason) -> &'static str {
-    match stop {
-        StopReason::EndTurn => "end_turn",
-        StopReason::ToolUse => "tool_use",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::Other(reason) if reason == "cancelled" => "cancelled",
-        StopReason::Other(reason) if reason.starts_with("step limit") => "step_limit",
-        StopReason::Other(_) => "other",
+    stop.kind().label()
+}
+
+/// The capability matrix a headless run reports, per action class.
+///
+/// The same map the turn loop enforces, so a caller of `--json` sees what the
+/// session may do without re-deriving it from mode and allow-list.
+fn capabilities_json(mode: Mode, writes: WriteAccess, allow: &AllowList) -> serde_json::Value {
+    let matrix = niki_policy::capability_matrix(mode, writes, allow);
+    let mut value = serde_json::Map::new();
+    for class in niki_policy::ActionClass::all() {
+        value.insert(
+            class.label().to_owned(),
+            serde_json::Value::from(matrix[class].label()),
+        );
     }
+    serde_json::Value::Object(value)
 }
 
 /// The process exit code for a finished turn.
 fn exit_code(outcome: &RunOutcome) -> i32 {
-    match &outcome.stop {
-        StopReason::Other(reason) if reason == "cancelled" => 130,
-        StopReason::Other(reason) if reason.starts_with("step limit") => 124,
+    match outcome.stop.kind() {
+        StopKind::Cancelled => 130,
+        StopKind::StepLimit => 124,
         _ => 0,
     }
 }
@@ -1369,9 +1443,13 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     let ctx = ToolContext::new(root.clone())
         .map(|ctx| ctx.with_profile(execution))
         .with_context(|| format!("open the workspace at {}", root.display()))?;
-    let mode = mode(options.mode.as_deref());
+    let (policy, policy_warnings) = resolve_entry_policy(&options, &config, &ctx.root, execution)?;
+    let mode = policy.mode;
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
-    let writes = write_access(options.read_only);
+    let writes = policy.writes;
+    let mode_cap = configured_mode_cap(&config);
+    let explicit_mode = options.mode.is_some();
+    let migration_notice = policy.migration_notice();
     let max_steps = options.max_steps.unwrap_or(40);
     let skills = skill_catalog(&ctx.root);
     // The model cannot use a skill it was never told about, so `--system`
@@ -1399,10 +1477,18 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     });
     app.set_allow_list(allow.clone());
     app.set_writes(writes);
+    app.set_mode_cap(mode_cap);
+    app.set_restore_mode_pin(!explicit_mode);
     app.set_execution(execution);
     app.set_branch(git_branch(&ctx.root));
     app.set_approver(true);
     app.set_skills(skills);
+    for warning in policy_warnings {
+        app.transcript.push_notice(format!("warning: {warning}"));
+    }
+    if let Some(notice) = migration_notice {
+        app.transcript.push_notice(notice.to_owned());
+    }
     app.set_palette(palette_or_default(config.theme.as_deref()));
     app.color_depth = niki_tui_themes::ColorDepth::from_env();
     app.set_models(ModelPicker::from_config(&config));
@@ -1569,9 +1655,26 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
 fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
     let spec = model_spec(&options, &config, &config_path)?;
     let execution = execution_profile(&options, &config)?;
-    let default_mode = mode(options.mode.as_deref());
+    let root = workspace_root(&options)?;
+    let (policy, policy_warnings) = resolve_entry_policy(&options, &config, &root, execution)?;
+    for warning in &policy_warnings {
+        eprintln!("niki: warning: {}", sanitize_terminal(warning));
+    }
+    let default_mode = policy.mode;
+    let mode_cap = configured_mode_cap(&config);
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
-    let writes = write_access(options.read_only);
+    let writes = policy.writes;
+    let project_cap: Option<niki_acp::ProjectPolicyReader> =
+        Some(Arc::new(
+            |cwd: &Path| match niki_config::load_project_permissions(cwd) {
+                Ok(Some(project)) => Ok(niki_acp::ProjectPolicy {
+                    mode: project.mode.map(policy_mode),
+                    read_only: project.read_only,
+                }),
+                Ok(None) => Ok(niki_acp::ProjectPolicy::default()),
+                Err(error) => Err(error.to_string()),
+            },
+        ));
     let max_steps = options.max_steps.unwrap_or(40);
     let base_system = options
         .system
@@ -1623,7 +1726,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 system,
                 mode: seed.mode,
                 allow: allow.clone(),
-                writes,
+                writes: seed.writes,
                 hooks: Arc::clone(&hooks),
                 cancel: seed.cancel.clone(),
             };
@@ -1632,7 +1735,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
             let mut agent = Agent::new(provider, ctx, settings)
                 .with_registry(tool_registry(factory_tools.as_slice(), Some(subagent)))
                 .with_policy(seed.mode, allow.clone())
-                .with_writes(writes)
+                .with_writes(seed.writes)
                 .with_hooks(hooks)
                 .with_cancel(seed.cancel)
                 .with_approver(seed.approver)
@@ -1647,7 +1750,10 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
 
     let options = niki_acp::ServerOptions::new()
         .with_store(config_home().join("sessions.db"))
-        .with_default_mode(default_mode);
+        .with_default_mode(default_mode)
+        .with_mode_cap(mode_cap)
+        .with_writes(writes)
+        .with_project_policy(project_cap);
     runtime
         .block_on(niki_acp::serve_stdio(factory, options))
         .context("serve the editor protocol")?;
@@ -2481,25 +2587,68 @@ fn remainder(text: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
-fn mode(raw: Option<&str>) -> Mode {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("auto") => Mode::Auto,
-        Some("yolo") => Mode::Yolo,
-        Some("manual" | "") | None => Mode::Manual,
-        Some(other) => {
-            eprintln!("niki: unknown mode {other:?}; using manual (manual, auto or yolo)");
-            Mode::Manual
-        }
+/// Parse `--mode`: absent means the entry-point default, an unknown word is a
+/// visible error instead of a silent fallback.
+fn parse_mode_argument(raw: Option<&str>) -> Result<Option<Mode>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--mode needs manual, auto or yolo");
+    }
+    match niki_policy::parse_mode(trimmed) {
+        Some(mode) => Ok(Some(mode)),
+        None => bail!("unknown mode {trimmed:?}; use manual, auto or yolo"),
     }
 }
 
-/// The write axis: `--read-only` refuses the file tools' writes in every mode.
-fn write_access(read_only: bool) -> WriteAccess {
-    if read_only {
-        WriteAccess::Deny
-    } else {
-        WriteAccess::Ask
+fn policy_mode(mode: niki_config::PermissionMode) -> Mode {
+    match mode {
+        niki_config::PermissionMode::Manual => Mode::Manual,
+        niki_config::PermissionMode::Auto => Mode::Auto,
+        niki_config::PermissionMode::Yolo => Mode::Yolo,
     }
+}
+
+/// The configured policy cap, when `[permissions].mode` sets one.
+fn configured_mode_cap(config: &Config) -> Option<Mode> {
+    config.permissions.mode.map(policy_mode)
+}
+
+/// Resolve one entry point's effective policy with provenance.
+///
+/// The project permissions file is loaded here and treated as a cap; a
+/// malformed file is a visible warning and falls back to a Manual cap, the
+/// safe side.
+fn resolve_entry_policy(
+    options: &Options,
+    config: &Config,
+    root: &Path,
+    execution: niki_exec::Profile,
+) -> Result<(niki_policy::EffectivePolicy, Vec<String>)> {
+    let explicit_mode = parse_mode_argument(options.mode.as_deref())?;
+    let mut warnings = Vec::new();
+    let (project_mode, project_read_only) = match niki_config::load_project_permissions(root) {
+        Ok(Some(project)) => (project.mode.map(policy_mode), project.read_only),
+        Ok(None) => (None, false),
+        Err(error) => {
+            warnings.push(format!(
+                "ignoring malformed project permissions: {error}; keeping manual for this session"
+            ));
+            (Some(Mode::Manual), false)
+        }
+    };
+    let inputs = niki_policy::PolicyInputs {
+        config_mode: configured_mode_cap(config),
+        project_mode,
+        project_read_only,
+        explicit_mode,
+        read_only: options.read_only,
+        restricted_execution: matches!(execution, niki_exec::Profile::Restricted),
+        ..niki_policy::PolicyInputs::default()
+    };
+    Ok((niki_policy::resolve_policy(&inputs), warnings))
 }
 
 fn env_value(name: &str) -> Option<String> {
@@ -2659,6 +2808,14 @@ impl JsonlStream {
         }
     }
 
+    fn blocked_action(&self, out: &mut impl Write, action: &serde_json::Value) {
+        let mut value = action.clone();
+        if let Some(object) = value.as_object_mut() {
+            object.insert("type".to_owned(), json!("blocked_action"));
+        }
+        self.write(out, value);
+    }
+
     fn error(&self, out: &mut impl Write, message: &str) {
         self.write(out, json!({"type": "error", "message": message}));
     }
@@ -2752,6 +2909,105 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn parse_mode_argument_defaults_to_none_and_rejects_unknown_words() {
+        assert_eq!(parse_mode_argument(None).expect("absent"), None);
+        assert_eq!(
+            parse_mode_argument(Some("manual")).expect("manual"),
+            Some(Mode::Manual)
+        );
+        assert_eq!(
+            parse_mode_argument(Some(" yolo ")).expect("yolo"),
+            Some(Mode::Yolo)
+        );
+        let blank = parse_mode_argument(Some("   ")).expect_err("blank");
+        assert!(format!("{blank:#}").contains("--mode needs"), "{blank:#}");
+        let unknown = parse_mode_argument(Some("fast")).expect_err("unknown");
+        assert!(
+            format!("{unknown:#}").contains("unknown mode"),
+            "{unknown:#}"
+        );
+    }
+
+    #[test]
+    fn the_entry_policy_resolves_caps_and_project_files_with_provenance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let config = Config::from_str("").expect("config");
+        let options = Options::default();
+        let host = niki_exec::Profile::Host;
+
+        let (policy, warnings) =
+            resolve_entry_policy(&options, &config, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Auto);
+        assert_eq!(policy.writes, WriteAccess::Ask);
+        assert!(warnings.is_empty());
+        assert!(policy.migration_notice().is_some());
+        assert!(policy.provenance.iter().any(|entry| {
+            entry.source == niki_policy::PolicySource::BuiltInDefault && entry.applied
+        }));
+
+        let manual = Options {
+            mode: Some("manual".to_owned()),
+            ..Options::default()
+        };
+        let (policy, _) = resolve_entry_policy(&manual, &config, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Manual);
+        assert!(policy.migration_notice().is_none());
+
+        let bad = Options {
+            mode: Some("fast".to_owned()),
+            ..Options::default()
+        };
+        let error = resolve_entry_policy(&bad, &config, root, host).expect_err("refused");
+        assert!(format!("{error:#}").contains("unknown mode"), "{error:#}");
+
+        let capped = Config::from_str("[permissions]\nmode = \"manual\"\n").expect("config");
+        let yolo = Options {
+            mode: Some("yolo".to_owned()),
+            ..Options::default()
+        };
+        let (policy, _) = resolve_entry_policy(&yolo, &capped, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Manual, "a config cap narrows yolo");
+
+        std::fs::create_dir_all(root.join(".niki")).expect("mkdir");
+        std::fs::write(root.join(".niki/permissions.toml"), "mode = \"yolo\"\n").expect("write");
+        let (policy, _) = resolve_entry_policy(&options, &config, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Auto, "a project file cannot elevate");
+
+        std::fs::write(
+            root.join(".niki/permissions.toml"),
+            "mode = \"manual\"\nread_only = true\n",
+        )
+        .expect("write");
+        let (policy, _) = resolve_entry_policy(&options, &config, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Manual);
+        assert_eq!(policy.writes, WriteAccess::Deny);
+
+        std::fs::write(root.join(".niki/permissions.toml"), "not toml").expect("write");
+        let (policy, warnings) =
+            resolve_entry_policy(&options, &config, root, host).expect("policy");
+        assert_eq!(policy.mode, Mode::Manual, "malformed means safe side");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("malformed project permissions"),
+            "{warnings:?}"
+        );
+
+        let read_only = Options {
+            read_only: true,
+            ..Options::default()
+        };
+        let (policy, _) = resolve_entry_policy(
+            &read_only,
+            &config,
+            dir.path().join("empty").as_path(),
+            host,
+        )
+        .expect("policy");
+        assert_eq!(policy.writes, WriteAccess::Deny);
+    }
 
     #[test]
     fn the_registry_carries_both_delegation_tools() {

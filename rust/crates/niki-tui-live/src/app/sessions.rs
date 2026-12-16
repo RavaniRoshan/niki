@@ -115,49 +115,7 @@ impl App {
             Ok(messages) => {
                 let returning = id.as_str().to_owned();
                 let (history, report) = niki_agent::history::restore(store, &id, &messages);
-                self.transcript.clear();
-                for message in &messages {
-                    self.replay(&message.role, &message.content, &message.images);
-                }
-                let count = messages.len();
-                self.transcript.push_notice(format!(
-                    "resumed {} ({})",
-                    id.as_str(),
-                    plural(count, "message")
-                ));
-                if report.missing_images > 0 {
-                    self.transcript.push_notice(format!(
-                        "{} attached image(s) are no longer on disk; the model will not see them",
-                        report.missing_images
-                    ));
-                }
-                self.session = Some(id);
-                self.turn_edits.clear();
-                self.undoable.clear();
-                self.model_note = None;
-                self.checks.clear();
-                self.next_check_id = 0;
-                self.edit_serial = 0;
-                self.pending_check = None;
-                self.workspace.check_selected = 0;
-                self.workspace.checks_scroll = 0;
-                self.workspace.process_selected = 0;
-                self.workspace.processes_scroll = 0;
-                self.resize_capture = None;
-                self.rail_filtering = false;
-                self.workspace.rail_filter.clear();
-                self.changes = None;
-                self.workspace.expanded = None;
-                self.workspace.anchor = None;
-                self.workspace.inspector = Inspector::Row;
-                self.saved_turn = count > 0;
-                self.turn_start = None;
-                self.scroll.reset();
-                self.status.turn = TurnState::Idle;
-                self.restore_draft();
-                self.warn_unfinished();
-                self.restore_workspace(&returning);
-                self.resume_notice(&returning);
+                self.restore_stored(&returning, &messages, &report);
                 Some(Command::LoadHistory(history))
             }
             Err(error) => {
@@ -168,23 +126,87 @@ impl App {
         }
     }
 
-    /// Load a saved session's stored rows and the history its worker would
-    /// continue, for the supervisor to seed a side or switched view.
-    pub(crate) fn session_seed(
+    /// Put a loaded session into this view: replay its rows, clear the state
+    /// of whatever ran here before, and restore what the session had.
+    ///
+    /// Every way a saved session opens — a classic `/resume` reload, a
+    /// supervisor-seeded switch, a snapshot side view — runs this one
+    /// operation, so a seeded view warns about the same unfinished calls and
+    /// missing media the reload path does, and carries no state over from the
+    /// view it replaced.
+    pub(crate) fn restore_stored(
+        &mut self,
+        id: &str,
+        messages: &[niki_session::Message],
+        report: &niki_agent::ReplayReport,
+    ) {
+        self.transcript.clear();
+        for message in messages {
+            self.replay(&message.role, &message.content, &message.images);
+        }
+        let count = messages.len();
+        self.transcript
+            .push_notice(format!("resumed {id} ({})", plural(count, "message")));
+        if report.missing_images > 0 {
+            self.transcript.push_notice(format!(
+                "{} attached image(s) are no longer on disk; the model will not see them",
+                report.missing_images
+            ));
+        }
+        self.session = Some(SessionId::from_text(id));
+        self.turn_edits.clear();
+        self.undoable.clear();
+        self.model_note = None;
+        self.checks.clear();
+        self.next_check_id = 0;
+        self.edit_serial = 0;
+        self.pending_check = None;
+        self.tree_now = None;
+        self.tree_verdict = TreeVerdict::Nothing;
+        self.workspace.check_selected = 0;
+        self.workspace.checks_scroll = 0;
+        self.workspace.process_selected = 0;
+        self.workspace.processes_scroll = 0;
+        self.resize_capture = None;
+        self.rail_filtering = false;
+        self.workspace.rail_filter.clear();
+        self.changes = None;
+        self.workspace.expanded = None;
+        self.workspace.anchor = None;
+        self.workspace.inspector = Inspector::Row;
+        self.saved_turn = count > 0;
+        self.turn_start = None;
+        self.scroll.reset();
+        self.status.turn = TurnState::Idle;
+        self.restore_draft();
+        self.warn_unfinished();
+        self.restore_workspace(id);
+        self.resume_notice(id);
+    }
+
+    /// Load a saved session's stored rows, the history its worker would
+    /// continue, and what the rebuild lost, for the supervisor to seed a side
+    /// or switched view.
+    pub fn session_seed(
         &self,
         id: &str,
-    ) -> Option<(Vec<niki_session::Message>, Vec<Message>, String)> {
+    ) -> Option<(
+        Vec<niki_session::Message>,
+        Vec<Message>,
+        String,
+        niki_agent::ReplayReport,
+    )> {
         let store = self.sessions.as_ref()?;
         let session = SessionId::from_text(id);
         let stored = store.load(&session).ok()?;
-        let (history, _report) = niki_agent::history::restore(store, &session, &stored);
+        let (history, report) = niki_agent::history::restore(store, &session, &stored);
         let cwd = store
             .find(id)
             .ok()
             .flatten()
             .map(|summary| summary.cwd)
             .unwrap_or_else(|| self.status.cwd.clone());
-        Some((stored, history, cwd))
+        Some((stored, history, cwd, report))
     }
 
     /// `/fork [id]`: copy a saved session — this one by default — and open the
@@ -403,6 +425,8 @@ impl App {
         self.next_check_id = 0;
         self.edit_serial = 0;
         self.pending_check = None;
+        self.tree_now = None;
+        self.tree_verdict = TreeVerdict::Nothing;
         self.workspace.check_selected = 0;
         self.workspace.checks_scroll = 0;
         self.workspace.process_selected = 0;
@@ -441,7 +465,10 @@ impl App {
     /// Append the rows of the turn that just finished to the session store.
     ///
     /// Only the rows of this turn are written, and a failed or cancelled turn
-    /// is kept as far as it got (RULES.md 6).
+    /// is kept as far as it got (RULES.md 6). The rows commit in one
+    /// transaction with the history snapshot, so a save that fails anywhere
+    /// leaves no partial transcript behind and the turn stays marked unsaved;
+    /// the draft and the transcript on screen are untouched either way.
     pub(super) fn persist_turn(&mut self) {
         let Some(start) = self.turn_start.take() else {
             return;
@@ -449,39 +476,45 @@ impl App {
         let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
             return;
         };
-        let mut failure = None;
-        let mut saved = false;
         let images = std::mem::take(&mut self.turn_images);
-        let mut attached = false;
-        {
-            let rows = self.transcript.rows();
-            for row in rows.iter().skip(start) {
-                let Some((role, content)) = persisted(row) else {
-                    continue;
-                };
-                // The prompt row carries the images; every other row of the
-                // turn is text.
-                let payload: &[Image] = if role == "user" && !attached {
-                    attached = true;
-                    &images
-                } else {
-                    &[]
-                };
-                match store.append_with_images(session, role, &content, payload) {
-                    Ok(_) => saved = true,
-                    Err(error) => {
-                        failure = Some(error.to_string());
-                        break;
-                    }
-                }
+        let rows_content: Vec<(&'static str, String)> = self
+            .transcript
+            .rows()
+            .iter()
+            .skip(start)
+            .filter_map(persisted)
+            .collect();
+        let refs: Vec<(&'static str, &str)> = rows_content
+            .iter()
+            .map(|(role, content)| (*role, content.as_str()))
+            .collect();
+        let mut rows: Vec<TurnRow> = Vec::with_capacity(refs.len());
+        for (role, content) in &refs {
+            // The prompt row carries the images; every other row of the turn
+            // is text.
+            let row_images: &[Image] = if *role == "user" && !images.is_empty() {
+                &images
+            } else {
+                &[]
+            };
+            rows.push(TurnRow {
+                role,
+                content,
+                images: row_images,
+            });
+        }
+        let saved = Instant::now();
+        let outcome = store.append_turn(session, &rows, None);
+        // The screen's own timing, for `/debug`: what committing the turn cost.
+        self.timing.finish(saved.elapsed());
+        match outcome {
+            niki_session::SaveOutcome::Saved => {
+                self.saved_turn = true;
             }
-        }
-        if saved {
-            self.saved_turn = true;
-        }
-        if let Some(error) = failure {
-            self.transcript
-                .push_notice(format!("warning: the session was not saved: {error}"));
+            niki_session::SaveOutcome::Failed(error) => {
+                self.transcript
+                    .push_notice(format!("warning: the session was not saved: {error}"));
+            }
         }
     }
 

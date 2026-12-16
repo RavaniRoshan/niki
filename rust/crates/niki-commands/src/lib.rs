@@ -46,6 +46,9 @@ pub enum SlashCommand {
     Threads,
     /// Copy a saved session, or this one, and open the copy.
     Fork(Option<String>),
+    /// Set the session's goal, or show the active one. The argument is the
+    /// outcome; lines shaped `C<N>: sentence` are its criteria.
+    Goal(Option<String>),
     /// Hide a session from the default lists, or archive this one and start
     /// fresh.
     Archive(Option<String>),
@@ -87,6 +90,11 @@ pub enum SlashCommand {
     Docs,
     /// Print where to file an issue.
     Feedback,
+    /// Start a goal with a second, read-only planner lane (`/duo <outcome>`,
+    /// which shows the experimental warning first), or control the pair:
+    /// `sleep`, `wake`, `pause`, `resume`, `stop`, `solo`, or no argument
+    /// for status. The lanes share one goal; the planner never writes.
+    Duo(Option<String>),
     /// Try a prompt more than once in separate worktrees, list the takes,
     /// show one's diff, keep one, or drop them.
     Takes(Option<String>),
@@ -197,6 +205,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/duo",
+        summary: "Run the goal with a read-only planner beside the coder (experimental)",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/editor",
         summary: "Compose the prompt in $EDITOR",
         aliases: &[],
@@ -214,6 +227,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/fork",
         summary: "Copy a session, or this one, and open the copy",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/goal",
+        summary: "Set a persistent objective with a finish line",
         aliases: &[],
     },
     CommandInfo {
@@ -410,11 +428,6 @@ pub const ROADMAP: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
-        name: "/goal",
-        summary: "Set a persistent objective with a finish line",
-        aliases: &[],
-    },
-    CommandInfo {
         name: "/line-numbers",
         summary: "Show or hide line numbers in diffs",
         aliases: &[],
@@ -527,6 +540,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/feedback" => SlashCommand::Feedback,
         "/resume" => SlashCommand::Resume(argument),
         "/fork" => SlashCommand::Fork(argument),
+        "/goal" => SlashCommand::Goal(remainder(text)),
         "/recap" => SlashCommand::Recap,
         "/receipt" => SlashCommand::Receipt,
         "/recipe" => SlashCommand::Recipe(remainder(text)),
@@ -542,6 +556,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/tokens" => SlashCommand::Cost,
         "/tools" => SlashCommand::Tools,
         "/takes" => SlashCommand::Takes(remainder(text)),
+        "/duo" => SlashCommand::Duo(remainder(text)),
         "/undo" => SlashCommand::Undo,
         "/update" => SlashCommand::Update,
         "/skills" => SlashCommand::Skills,
@@ -598,6 +613,11 @@ mod tests {
             (SlashCommand::Export(None), "/export"),
             (SlashCommand::Review(None), "/review"),
             (SlashCommand::Fork(None), "/fork"),
+            (SlashCommand::Goal(None), "/goal"),
+            (
+                SlashCommand::Goal(Some("import safely".to_owned())),
+                "/goal import safely",
+            ),
             (SlashCommand::Help, "/help"),
             (SlashCommand::Init, "/init"),
             (SlashCommand::Mode(Mode::Manual), "/manual"),
@@ -616,6 +636,8 @@ mod tests {
             (SlashCommand::Threads, "/threads"),
             (SlashCommand::Tools, "/tools"),
             (SlashCommand::Takes(None), "/takes"),
+            (SlashCommand::Duo(None), "/duo"),
+            (SlashCommand::Duo(Some("sleep".to_owned())), "/duo sleep"),
             (SlashCommand::Undo, "/undo"),
             (SlashCommand::Update, "/update"),
             (SlashCommand::Skills, "/skills"),
@@ -665,7 +687,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 51);
+        assert_eq!(listed.len(), 53);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

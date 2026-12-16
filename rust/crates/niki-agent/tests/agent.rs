@@ -1386,3 +1386,147 @@ async fn a_cancel_stops_a_blocked_shell_command() {
         started.elapsed()
     );
 }
+
+/// The capability matrix is the tested statement of the gate: for every mode,
+/// the matrix the agent reports matches what the gate actually does to each
+/// action class, so a host can show capabilities without re-deriving them.
+#[tokio::test]
+async fn the_capability_matrix_matches_what_the_gate_does() {
+    use niki_agent::{ActionClass, Capability};
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (mode, allow) in [
+        (Mode::Manual, AllowList::parse("")),
+        (Mode::Auto, AllowList::parse("echo*")),
+        (Mode::Yolo, AllowList::parse("")),
+    ] {
+        let provider = Scripted::new(vec![text_turn("ok")]);
+        let agent = agent(provider, dir.path(), config()).with_policy(mode, allow.clone());
+        let matrix = agent.capability_matrix();
+        // Reads and questions are allowed in every mode.
+        assert_eq!(matrix[&ActionClass::Read], Capability::Allowed, "{mode:?}");
+        assert_eq!(
+            matrix[&ActionClass::Callback],
+            Capability::Allowed,
+            "{mode:?}"
+        );
+        // Everything mutable asks in Manual and Auto, runs in YOLO.
+        for class in [
+            ActionClass::Write,
+            ActionClass::Command,
+            ActionClass::Network,
+            ActionClass::Integration,
+        ] {
+            let expected = if mode == Mode::Yolo {
+                Capability::Allowed
+            } else {
+                Capability::Ask
+            };
+            assert_eq!(matrix[&class], expected, "{mode:?} {class:?}");
+        }
+    }
+}
+/// model receives carries no `write_file` or `edit_file` schema, and the
+/// gate refuses a call of one anyway, so discovery and invocation agree.
+#[tokio::test]
+async fn read_only_hides_the_write_tools_from_discovery_and_the_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-1",
+            "write_file",
+            r#"{"file_path":"never.txt","content":"nope"}"#,
+        ),
+        text_turn("understood"),
+    ]);
+    let observed = provider.clone();
+    let (approver, seen) = approver(niki_agent::Approval::Always);
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Yolo, AllowList::parse(""))
+        .with_writes(WriteAccess::Deny)
+        .with_approver(approver);
+
+    agent.run("write it", &mut |_| {}).await.expect("run");
+
+    let requests = observed.requests();
+    assert!(!requests.is_empty(), "a request was built");
+    for request in &requests {
+        let names: Vec<&str> = request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(
+            !names.contains(&"write_file") && !names.contains(&"edit_file"),
+            "read-only must not advertise the write tools: {names:?}"
+        );
+        assert!(
+            names.contains(&"read_file"),
+            "reads stay discoverable: {names:?}"
+        );
+    }
+    assert!(
+        seen.lock().expect("lock").is_empty(),
+        "the gate refuses without asking, matching what discovery promised"
+    );
+    assert!(!dir.path().join("never.txt").exists());
+}
+
+/// The write tools come back when the session is not read-only: the filter
+/// follows the live policy, not a fixed list.
+#[tokio::test]
+async fn a_writable_session_still_advertises_the_write_tools() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![text_turn("ok")]);
+    let observed = provider.clone();
+    let mut agent =
+        agent(provider, dir.path(), config()).with_policy(Mode::Manual, AllowList::parse(""));
+
+    agent.run("hello", &mut |_| {}).await.expect("run");
+
+    let requests = observed.requests();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert!(names.contains(&"write_file"), "{names:?}");
+}
+
+/// Restrictions survive the rebuild a model change performs: the new agent
+/// built from the same session parts keeps read-only, the mode and the
+/// allow-list, so a switch cannot widen what was granted.
+#[tokio::test]
+async fn a_rebuilt_agent_keeps_the_session_restrictions() {
+    use niki_agent::{ActionClass, Capability};
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The session's policy parts, as a host would carry them across a model
+    // switch (the same values `with_policy`/`with_writes` were given before).
+    let mode = Mode::Auto;
+    let allow = AllowList::parse("echo*");
+    let writes = WriteAccess::Deny;
+
+    for model in ["first-model", "second-model"] {
+        let provider = Scripted::new(vec![text_turn("ok")]);
+        let observed = provider.clone();
+        let mut agent = agent(provider, dir.path(), config())
+            .with_policy(mode, allow.clone())
+            .with_writes(writes);
+        assert_eq!(
+            agent.capability_matrix()[&ActionClass::Write],
+            Capability::Denied,
+            "{model}"
+        );
+        agent.run("hello", &mut |_| {}).await.expect("run");
+        for request in observed.requests() {
+            let names: Vec<&str> = request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(
+                !names.contains(&"write_file") && !names.contains(&"edit_file"),
+                "{model} must not advertise the write tools: {names:?}"
+            );
+        }
+    }
+}

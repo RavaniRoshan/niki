@@ -110,6 +110,7 @@ impl App {
                             })
                         }
                         TurnState::Failed => RailState::Failed,
+                        TurnState::Incomplete => RailState::Failed,
                         TurnState::Cancelled => RailState::Cancelled,
                         TurnState::Idle => RailState::Saved,
                     }
@@ -356,6 +357,175 @@ impl App {
     /// Open a side session beside this one: empty, from the selected
     /// evidence, or as a snapshot of this conversation.
     ///
+    /// `/goal`: set the session's goal, or show the active one.
+    ///
+    /// The argument is the outcome; lines shaped `C<N>: sentence` are its
+    /// criteria. With an argument the goal is recorded (when the session is
+    /// saved), announced, and the first turn starts immediately. Without
+    /// one, the active goal's coverage is shown: every criterion and what
+    /// the last turn reported about it. `/goal stop` closes the goal.
+    pub(super) fn set_goal(&mut self, argument: Option<&str>) -> Option<Command> {
+        let Some(argument) = argument.map(str::trim).filter(|text| !text.is_empty()) else {
+            return self.show_goal();
+        };
+        if argument.eq_ignore_ascii_case("stop") {
+            if self.goal.active() {
+                self.goal.stop(self.sessions.as_ref());
+                self.transcript
+                    .push_notice("goal stopped; the criteria stay on record");
+            } else {
+                self.transcript.push_notice("no goal is running");
+            }
+            return None;
+        }
+        let spec = niki_goal::GoalSpec::parse(argument);
+        if spec.criteria.is_empty() {
+            self.transcript.push_notice(
+                "a goal needs a finish line: add lines shaped `C1: what must be true` \
+                 under the outcome, or /goal stop to end the current one",
+            );
+            return None;
+        }
+        match self
+            .goal
+            .start(self.sessions.as_ref(), self.session.as_ref(), argument)
+        {
+            Ok(Some((goal_id, spec))) => {
+                self.transcript
+                    .push_notice(crate::duo::goal_notice(&spec, &goal_id));
+                let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                Some(self.begin_turn(prompt, Vec::new()))
+            }
+            Ok(None) => None,
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("warning: the goal is not saved: {error:#}"));
+                None
+            }
+        }
+    }
+
+    /// `/duo`: the pair's control surface.
+    ///
+    /// `/duo <outcome>` shows the experimental warning and starts the goal
+    /// with the planner lane enabled. `/duo` alone reports both lanes;
+    /// `sleep`, `wake`, `stop` and `solo` route to the planner's state
+    /// machine. This revision runs one worker (the coder) with the planner
+    /// as a scheduled, read-only lane; the second worker slot is the next
+    /// step and `/duo` says so rather than pretending.
+    pub(super) fn duo_command(&mut self, argument: Option<&str>) -> Option<Command> {
+        let Some(argument) = argument.map(str::trim).filter(|text| !text.is_empty()) else {
+            return self.duo_status();
+        };
+        match argument {
+            "sleep" => {
+                self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.transcript
+                    .push_notice("planner sleeping; /duo wake to bring it back");
+            }
+            "wake" => {
+                self.planner.wake(true);
+                self.transcript.push_notice("planner awake");
+            }
+            "stop" | "solo" => {
+                self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.goal.stop(self.sessions.as_ref());
+                self.transcript
+                    .push_notice("duo stopped; the goal is closed and the planner sleeps");
+            }
+            "pause" | "resume" => {
+                self.transcript
+                    .push_notice("duo pause/resume arrive with the second worker lane");
+            }
+            _ => {
+                // An outcome: warn, then start the goal with the planner.
+                let spec = niki_goal::GoalSpec::parse(argument);
+                if spec.criteria.is_empty() {
+                    self.transcript.push_notice(
+                        "/duo needs criteria lines shaped `C1: what must be true` \
+                         under the outcome, like /goal",
+                    );
+                    return None;
+                }
+                let (total, planner) = self.config.as_ref().map_or((100_000, 25_000), |config| {
+                    (config.duo.max_total_tokens, config.duo.max_planner_tokens)
+                });
+                self.transcript.push_notice(format!(
+                    "Duo is experimental. Two lanes can use substantially more \
+                     tokens: the planner is designed to read project context and \
+                     work ahead while the coder runs, under the same providers. \
+                     This run has a {total}-token allowance, including up to \
+                     {planner} for planning. Online research is off. Billing can \
+                     differ from these estimates. The live planner worker is not \
+                     running in this beta."
+                ));
+                match self
+                    .goal
+                    .start(self.sessions.as_ref(), self.session.as_ref(), argument)
+                {
+                    Ok(Some((goal_id, spec))) => {
+                        self.planner = crate::duo::PlannerLane::new(Some(spec.clone()));
+                        self.transcript
+                            .push_notice(crate::duo::goal_notice(&spec, &goal_id));
+                        let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                        return Some(self.begin_turn(prompt, Vec::new()));
+                    }
+                    Ok(None) => return None,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("warning: the goal is not saved: {error:#}"));
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `/duo` with no argument: both lanes' state.
+    fn duo_status(&mut self) -> Option<Command> {
+        let planner = match self.planner.sleep_reason() {
+            Some(reason) => format!("planner: asleep ({})", reason.label()),
+            None => "planner: awake and investigating".to_owned(),
+        };
+        let goal = match self.goal.goal() {
+            Some(record) => format!(
+                "goal {}: {} ({} unmet)",
+                record.goal_id,
+                record.spec.outcome,
+                self.goal.unmet().len()
+            ),
+            None => "no goal is running".to_owned(),
+        };
+        self.transcript.push_notice(format!("{planner}\n{goal}"));
+        None
+    }
+
+    /// `/goal` with no argument: what the goal asks and what is still unmet.
+    fn show_goal(&mut self) -> Option<Command> {
+        match self.goal.goal() {
+            Some(record) => {
+                let mut text = format!("goal {}: {}", record.goal_id, record.spec.outcome);
+                for criterion in &record.spec.criteria {
+                    let state = if self.goal.unmet().iter().any(|id| id == &criterion.id) {
+                        "unmet"
+                    } else {
+                        "reported met"
+                    };
+                    text.push_str(&format!(
+                        "\n  {}: {} ({state})",
+                        criterion.id, criterion.text
+                    ));
+                }
+                self.transcript.push_notice(text);
+            }
+            None => self
+                .transcript
+                .push_notice("no goal is running; /goal <outcome> sets one"),
+        }
+        None
+    }
+
     /// The side session is a separate view and worker the supervisor owns;
     /// this turn keeps running there and here either way. Without a
     /// supervisor there is nowhere for it to live, so it says so.
@@ -369,6 +539,7 @@ impl App {
             None | Some("" | "empty") => Some(Command::OpenSide {
                 history: Vec::new(),
                 stored: Vec::new(),
+                report: niki_agent::ReplayReport::default(),
                 evidence: None,
                 label: "empty context".to_owned(),
             }),
@@ -384,6 +555,7 @@ impl App {
                         "Context shared from the parent session:\n{text}"
                     ))],
                     stored: Vec::new(),
+                    report: niki_agent::ReplayReport::default(),
                     evidence: Some(text),
                     label: "selected evidence".to_owned(),
                 })
@@ -395,7 +567,7 @@ impl App {
                     );
                     return None;
                 };
-                let Some((stored, history, _cwd)) = self.session_seed(&id) else {
+                let Some((stored, history, _cwd, report)) = self.session_seed(&id) else {
                     self.transcript
                         .push_notice("could not read this session for a snapshot");
                     return None;
@@ -403,6 +575,7 @@ impl App {
                 Some(Command::OpenSide {
                     history,
                     stored,
+                    report,
                     evidence: None,
                     label: format!("snapshot of {id}"),
                 })
@@ -959,6 +1132,7 @@ impl App {
                 .collect(),
             active_inspector_tab: self.workspace.active_tab_index(),
             rail_mode: self.workspace.rail_mode,
+            pinned_mode: self.pinned_mode,
         };
         let view = SavedView {
             snapshot: snapshot.clone(),
@@ -1079,6 +1253,26 @@ impl App {
             self.workspace.focus = Pane::Conversation;
             self.workspace.dock_open = false;
             self.workspace.maximized = false;
+        }
+        if self.restore_mode_pin
+            && let Some(pin) = snapshot.pinned_mode
+        {
+            let effective = self.constrain_mode(pin);
+            self.pinned_mode = Some(effective);
+            if effective != pin {
+                self.transcript.push_notice(format!(
+                    "policy caps the restored approval mode at {}",
+                    effective.label()
+                ));
+            }
+            if self.status.mode != effective {
+                self.status.mode = effective;
+                self.pending_mode = Some(effective);
+                self.transcript.push_notice(format!(
+                    "restored pinned approval mode: {}; /manual overrides it",
+                    effective.label()
+                ));
+            }
         }
         self.file_search = false;
         if self.workspace.rail_mode == RailMode::Files {
@@ -1925,6 +2119,94 @@ impl App {
         self.edit_serial
     }
 
+    /// Refresh the tree-digest cache the checks and review panes read.
+    ///
+    /// The run loop calls this each pass; at most one `git` pair a second,
+    /// and only a changed verdict asks for a redraw. `None` is a real answer
+    /// — the working directory left the repository — so it replaces the cache
+    /// rather than keeping a digest that no longer exists.
+    pub(crate) fn poll_checks_tree(&mut self) -> bool {
+        if self.checks.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        if self
+            .tree_now
+            .as_ref()
+            .is_some_and(|probe| now.duration_since(probe.taken) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.tree_now = Some(TreeProbe {
+            digest: tree_stamp(&self.status.cwd),
+            taken: now,
+        });
+        let next = self.tree_verdict_now();
+        if next != self.tree_verdict {
+            self.tree_verdict = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The verdict the recorded checks take against the cached tree digest.
+    ///
+    /// With no check recorded there is nothing to invalidate. A digest side
+    /// that is missing cannot be compared, so it reads unverifiable rather
+    /// than claiming the tree moved.
+    pub(crate) fn tree_verdict_now(&self) -> TreeVerdict {
+        let current = self
+            .tree_now
+            .as_ref()
+            .and_then(|probe| probe.digest.as_deref());
+        if self
+            .checks
+            .iter()
+            .any(|check| check.tree_state(current) == checks::TreeState::Unverifiable)
+        {
+            return TreeVerdict::Unverifiable;
+        }
+        if self
+            .checks
+            .iter()
+            .all(|check| check.tree_state(current) == checks::TreeState::Same)
+        {
+            if self.checks.is_empty() {
+                TreeVerdict::Nothing
+            } else {
+                TreeVerdict::Current
+            }
+        } else {
+            TreeVerdict::Stale
+        }
+    }
+
+    /// Whether any recorded check is invalidated by the tree as it stands
+    /// now: an external edit or a branch switch between a check and now
+    /// moves the digest while no edit serial moves, and a check whose inputs
+    /// cannot be compared reads unverified. Reads the cached verdict; the
+    /// cache is seeded by [`App::record_check`] and refreshed by
+    /// [`App::poll_checks_tree`], so a draw never runs `git`.
+    #[must_use]
+    pub fn checks_stale_against_tree(&self) -> bool {
+        matches!(
+            self.tree_verdict,
+            TreeVerdict::Stale | TreeVerdict::Unverifiable
+        )
+    }
+
+    /// The tree digest the checks and review panes show against, as the last
+    /// probe saw it. `None` reads as unverifiable: outside a repository, or a
+    /// host without `git`. The probe is refreshed by the run loop at most
+    /// once a second, so a draw never runs `git`.
+    #[must_use]
+    pub(crate) fn tree_digest_cached(&self) -> Option<&str> {
+        self.tree_now
+            .as_ref()
+            .and_then(|probe| probe.digest.as_deref())
+    }
+
     /// The background processes the host shared, refreshed from the registry.
     #[must_use]
     pub fn process_list(&self) -> Vec<ProcessInfo> {
@@ -1984,7 +2266,9 @@ impl App {
         let total = self
             .checks
             .get(self.workspace.check_selected)
-            .map_or(0, checks::detail_height);
+            .map_or(0, |record| {
+                checks::detail_height(record, self.tree_digest_cached())
+            });
         self.workspace.scroll_check(delta, total);
     }
 

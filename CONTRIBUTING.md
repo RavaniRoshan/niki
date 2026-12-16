@@ -62,8 +62,9 @@ copy does not name a competing agent.
 ## Releases
 
 Releases are cut from a `v<version>` tag. The workflow builds `niki` for Linux
-x86_64, macOS arm64, macOS x86_64, and Windows x86_64, packs one archive per
-platform plus `SHA256SUMS`, and publishes the GitHub Release. A version that
+x86_64, macOS arm64, macOS x86_64, and Windows x86_64, runs one real headless
+turn from each installed archive against a loopback provider, packs one archive
+per platform plus `SHA256SUMS`, and publishes the GitHub Release. A version that
 contains a hyphen is published as a pre-release. The steps and the release-notes
 template are in [`.github/RELEASING.md`](.github/RELEASING.md).
 
