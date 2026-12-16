@@ -96,16 +96,16 @@ pub(crate) struct SessionHandle {
     pub(crate) cwd: PathBuf,
     pub(crate) store_id: Option<SessionId>,
     pub(crate) control: Arc<Control>,
-    /// Write access this session resolved at creation.
-    pub(crate) writes: WriteAccess,
-    /// Hard mode cap this session resolved at creation.
-    pub(crate) mode_cap: Option<Mode>,
     pub(crate) inner: tokio::sync::Mutex<Inner>,
 }
 
 /// The part of a session a running turn owns.
 pub(crate) struct Inner {
     pub(crate) mode: Mode,
+    /// Write access currently in force; a load can narrow it, never widen it.
+    pub(crate) writes: WriteAccess,
+    /// Hard mode cap currently in force; a load can narrow it, never widen it.
+    pub(crate) mode_cap: Option<Mode>,
     pub(crate) agent: Option<Agent>,
     /// The model-visible conversation a rebuilt agent continues.
     ///
@@ -128,10 +128,10 @@ impl SessionHandle {
             cwd,
             store_id,
             control: Arc::new(Control::new(CancelHandle::new())),
-            writes,
-            mode_cap,
             inner: tokio::sync::Mutex::new(Inner {
                 mode,
+                writes,
+                mode_cap,
                 agent: None,
                 history: Vec::new(),
             }),

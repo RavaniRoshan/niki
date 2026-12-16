@@ -1221,3 +1221,78 @@ async fn a_server_write_restriction_carries_into_the_agent() {
     run_prompt(&mut harness, &session, "write it").await;
     assert!(!dir.path().join("c.txt").exists());
 }
+
+#[tokio::test]
+async fn load_session_reapplies_a_project_restriction_tightened_after_creation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("sessions.db");
+    let project = Arc::new(Mutex::new(ProjectPolicy::default()));
+    let read = Arc::clone(&project);
+    let reader: niki_acp::ProjectPolicyReader = Arc::new(move |_: &Path| {
+        let policy = *read.lock().expect("lock");
+        Ok(policy)
+    });
+    let provider = Scripted::new(vec![
+        tool_turn("w1", "write_file", r#"{"path":"tight.txt","content":"no"}"#),
+        text_turn("done"),
+    ]);
+    let mut harness = Harness::start(
+        factory(provider, Registry::new),
+        ServerOptions::new()
+            .with_store(&store)
+            .with_project_policy(Some(reader)),
+    );
+    let session = new_session(&mut harness, dir.path()).await;
+    let elevated = harness
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session, "modeId": "yolo" }),
+        )
+        .await;
+    assert_eq!(elevated["result"], json!({}));
+
+    {
+        let mut policy = project.lock().expect("lock");
+        *policy = ProjectPolicy {
+            mode: Some(Mode::Manual),
+            read_only: true,
+        };
+    }
+    let loaded = harness
+        .call(
+            "session/load",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "sessionId": session,
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    assert_eq!(
+        loaded["result"]["modes"]["currentModeId"],
+        json!("manual"),
+        "a live session reloaded after the project tightened is capped"
+    );
+    let refused = harness
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session, "modeId": "auto" }),
+        )
+        .await;
+    assert_eq!(refused["error"]["code"], json!(-32602));
+    assert_eq!(
+        refused["error"]["message"],
+        json!("session policy restricts the mode to manual")
+    );
+
+    let start = harness.mark();
+    let response = run_prompt(&mut harness, &session, "write it").await;
+    assert_eq!(response["result"]["stopReason"], json!("end_turn"));
+    assert!(
+        !dir.path().join("tight.txt").exists(),
+        "the read-only restriction tightened on load reaches the rebuilt agent"
+    );
+    let updates = harness.updates_since(start, "tool_call_update");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["params"]["update"]["status"], json!("failed"));
+}

@@ -423,11 +423,34 @@ impl Server {
             .load(&summary.id)
             .map_err(|error| RpcError::internal(format!("session store: {error}")))?;
 
+        let (mode, writes, cap) =
+            self.session_policy(&cwd, params.mode.as_deref(), params.read_only)?;
         let session = match existing {
-            Some(session) => session,
+            Some(session) => {
+                // A live session may have been created before the project file
+                // changed. Loading it again re-reads the policy: a cap or
+                // read-only restriction tightened since creation wins, while
+                // the session never loosens past what it already had.
+                let requested = params.mode.as_deref().and_then(protocol::mode_from_id);
+                let mut inner = session.inner.lock().await;
+                inner.mode_cap = match (inner.mode_cap, cap) {
+                    (Some(left), Some(right)) => Some(strictest(left, right)),
+                    (left, None) => left,
+                    (None, right) => right,
+                };
+                if let Some(cap) = inner.mode_cap {
+                    inner.mode = strictest(inner.mode, cap);
+                }
+                if let Some(requested) = requested {
+                    inner.mode = strictest(inner.mode, requested);
+                }
+                if writes.is_denied() {
+                    inner.writes = WriteAccess::Deny;
+                }
+                drop(inner);
+                session
+            }
             None => {
-                let (mode, writes, cap) =
-                    self.session_policy(&cwd, params.mode.as_deref(), params.read_only)?;
                 let session = Arc::new(SessionHandle::new(
                     params.session_id.clone(),
                     cwd,
@@ -502,7 +525,7 @@ impl Server {
                 session_id: session.id.clone(),
                 cwd: session.cwd.clone(),
                 mode: inner.mode,
-                writes: session.writes,
+                writes: inner.writes,
                 cancel: session.control.cancel.clone(),
                 approver: permission_approver(
                     self.connection.clone(),
@@ -557,8 +580,8 @@ impl Server {
             .session(&params.session_id)
             .await
             .ok_or_else(|| RpcError::resource_not_found(&params.session_id))?;
-        restrict_mode(&session, mode)?;
         let mut inner = session.inner.lock().await;
+        restrict_mode(inner.mode_cap, mode)?;
         if let Some(agent) = inner.agent.as_mut() {
             agent.set_mode(mode);
         }
@@ -585,8 +608,8 @@ impl Server {
             .session(&params.session_id)
             .await
             .ok_or_else(|| RpcError::resource_not_found(&params.session_id))?;
-        restrict_mode(&session, mode)?;
         let mut inner = session.inner.lock().await;
+        restrict_mode(inner.mode_cap, mode)?;
         if let Some(agent) = inner.agent.as_mut() {
             agent.set_mode(mode);
         }
@@ -700,8 +723,8 @@ impl Server {
 }
 
 /// Refuse a requested mode looser than the session's hard cap.
-fn restrict_mode(session: &SessionHandle, mode: Mode) -> Result<(), RpcError> {
-    if let Some(cap) = session.mode_cap
+fn restrict_mode(cap: Option<Mode>, mode: Mode) -> Result<(), RpcError> {
+    if let Some(cap) = cap
         && strictest(mode, cap) != mode
     {
         return Err(RpcError::invalid_params_message(format!(
