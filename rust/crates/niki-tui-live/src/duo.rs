@@ -502,6 +502,8 @@ pub struct GoalCoordinator {
     recovered: Option<GoalRecord>,
     /// Counter for in-memory only goals (no session store attached).
     next_local_id: u32,
+    /// The evidence attached to the most recently settled turn.
+    last_evidence: EvidenceState,
 }
 
 impl GoalCoordinator {
@@ -551,6 +553,7 @@ impl GoalCoordinator {
         };
         self.goal = Some(record);
         self.progress = GoalProgress::new();
+        self.last_evidence = EvidenceState::Reported;
         self.unmet = spec.criteria.iter().map(|c| c.id.clone()).collect();
         Ok(Some((goal_id, spec)))
     }
@@ -652,6 +655,12 @@ impl GoalCoordinator {
     #[must_use]
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// The evidence attached to the most recently settled goal turn.
+    #[must_use]
+    pub fn last_evidence(&self) -> EvidenceState {
+        self.last_evidence
     }
 
     /// Whether a failed write has blocked further dispatch.
@@ -763,6 +772,7 @@ impl GoalCoordinator {
         let known = record.spec.criteria.clone();
         let reported = parse_unmet(&last_text, &known);
         let turn = TurnResult::new(kind, &reported).with_evidence(evidence);
+        self.last_evidence = evidence;
         let goal_id = record.goal_id.clone();
         let rev = record.rev;
         let decision = niki_goal::decide_with_progress(&record.spec, &mut self.progress, turn);
@@ -787,6 +797,7 @@ impl GoalCoordinator {
                                 TurnKind::Failed => "failed".to_owned(),
                             },
                             "unmet": effective,
+                            "evidence": evidence.label(),
                         })
                         .to_string(),
                     )

@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use niki_agent::RunOutcome;
+use niki_agent::{AgentEvent, RunOutcome};
 use niki_policy::Mode;
 use niki_provider::{StopReason, Usage};
+use niki_tools::{CommandOutcome, FileMutation};
 use niki_tui_live::{App, Command, SessionInfo};
 use tempfile::TempDir;
 
@@ -223,6 +224,156 @@ fn g09_unrelated_queued_turn_cannot_satisfy_the_goal() {
     );
 }
 
+fn shell_check(app: &mut App, cwd: &Path, exit_code: i32) {
+    let outcome = CommandOutcome {
+        command: "python3 check_handoff.py".to_owned(),
+        cwd: cwd.to_path_buf(),
+        exit_code: Some(exit_code),
+        duration_ms: 4,
+        stdout_bytes: 0,
+        stderr_bytes: 12,
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    app.apply(AgentEvent::ToolStart {
+        name: "shell".to_owned(),
+        arguments: "{\"command\":\"python3 check_handoff.py\"}".to_owned(),
+    });
+    app.apply(AgentEvent::ToolEnd {
+        name: "shell".to_owned(),
+        output: "check failed".to_owned(),
+        is_error: false,
+        execution: Some(outcome),
+    });
+}
+
+fn local_edit(app: &mut App, root: &Path) {
+    app.apply(AgentEvent::Mutation(FileMutation::new(
+        &root.join("handoff.txt"),
+        None,
+        Some(b"READY\n"),
+    )));
+}
+
+#[test]
+fn g04_failed_or_stale_check_overrides_unmet_none() {
+    // Trial A: edit, failed checker, then a self-reported success.
+    let temp = TempDir::new().expect("tempdir");
+    let (mut app, db) = app_with_store(temp.path());
+    let session = app.session_id().expect("session").to_owned();
+    assert!(matches!(
+        start_goal(&mut app, "write handoff", &[("C1", "handoff.txt exists")]),
+        Some(Command::Submit(_))
+    ));
+    local_edit(&mut app, temp.path());
+    shell_check(&mut app, temp.path(), 1);
+    let next = app.finish(Ok(outcome("done\nunmet: none", StopReason::EndTurn)));
+    assert!(
+        matches!(next, Some(Command::Submit(_))),
+        "a failed check keeps the goal open and requests a fresh turn: {next:?}"
+    );
+    assert!(
+        active_goal_state(&db, &session).is_some(),
+        "the goal must not close on unmet: none after a failed checker"
+    );
+    let visible: String = app
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("goal check failed (failed 1)"),
+        "the failed check is visible in the recap: {visible}"
+    );
+    assert!(
+        visible.contains("goal evidence: model report only")
+            || visible.contains("goal check failed"),
+        "the recap distinguishes claim from check: {visible}"
+    );
+    let _ = submit(&mut app, "/goal");
+    let goal_recap = app
+        .transcript
+        .rows()
+        .last()
+        .map(|row| row.text.clone())
+        .unwrap_or_default();
+    assert!(
+        goal_recap.contains("evidence: failed or stale check"),
+        "the goal recap must not label a claim as verified: {goal_recap}"
+    );
+    let events = niki_session::SessionStore::open(&db)
+        .expect("reopen")
+        .goal_events(&niki_session::SessionId::from_text(&session), "g1")
+        .expect("events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.payload.contains("\"evidence\":\"failed\"")),
+        "the settled goal event records the failed evidence: {events:?}"
+    );
+
+    // Trial B: a passing check followed by a later edit is stale.
+    let temp = TempDir::new().expect("tempdir");
+    let (mut app, db) = app_with_store(temp.path());
+    let session = app.session_id().expect("session").to_owned();
+    assert!(matches!(
+        start_goal(&mut app, "write handoff", &[("C1", "handoff.txt exists")]),
+        Some(Command::Submit(_))
+    ));
+    shell_check(&mut app, temp.path(), 0);
+    local_edit(&mut app, temp.path());
+    let next = app.finish(Ok(outcome("done\nunmet: none", StopReason::EndTurn)));
+    assert!(
+        matches!(next, Some(Command::Submit(_))),
+        "a stale passing check cannot close the goal: {next:?}"
+    );
+    assert!(active_goal_state(&db, &session).is_some());
+    let visible: String = app
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("goal evidence is stale"),
+        "stale evidence is visible: {visible}"
+    );
+
+    // Trial C: a fresh passing check after the last edit is verified.
+    let temp = TempDir::new().expect("tempdir");
+    let (mut app, db) = app_with_store(temp.path());
+    let session = app.session_id().expect("session").to_owned();
+    assert!(matches!(
+        start_goal(&mut app, "write handoff", &[("C1", "handoff.txt exists")]),
+        Some(Command::Submit(_))
+    ));
+    local_edit(&mut app, temp.path());
+    shell_check(&mut app, temp.path(), 0);
+    let next = app.finish(Ok(outcome("done\nunmet: none", StopReason::EndTurn)));
+    assert!(
+        next.is_none(),
+        "a fresh passing check lets the goal close: {next:?}"
+    );
+    assert!(
+        active_goal_state(&db, &session).is_none(),
+        "the verified goal closes"
+    );
+    let visible = app
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("goal evidence checked: `python3 check_handoff.py` exited 0"),
+        "the passing check is visible: {visible}"
+    );
+}
+
 #[test]
 fn b01_busy_steering_never_sends_planner_marker_to_coder() {
     let temp = TempDir::new().expect("tempdir");
@@ -234,23 +385,52 @@ fn b01_busy_steering_never_sends_planner_marker_to_coder() {
     };
     assert!(app.status.turn.is_busy(), "the goal turn is running");
 
-    set_draft(
-        &mut app,
-        "@planner investigate the parser while coder streams",
-    );
-    let command = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-    assert!(
-        !matches!(&command, Some(Command::Steer(text)) if text.contains("@planner")),
-        "a @planner marker was steered into the coder turn: {command:?}"
-    );
-    assert!(
-        command.is_none(),
-        "an unavailable planner lane keeps the draft and returns no coder steer, got {command:?}"
-    );
-    assert!(
-        app.composer.text().contains("@planner"),
-        "the unsent text stays recoverable in the composer"
-    );
+    let marker = "@planner investigate the parser while coder streams";
+    let variants = [
+        ("enter", KeyModifiers::NONE, false),
+        ("alt+enter", KeyModifiers::ALT, false),
+        ("ctrl+enter", KeyModifiers::CONTROL, false),
+        ("paste then enter", KeyModifiers::NONE, true),
+    ];
+    for (label, modifiers, pasted) in variants {
+        set_draft(&mut app, "");
+        if pasted {
+            app.handle_paste(marker);
+        } else {
+            set_draft(&mut app, marker);
+        }
+        let command = app.handle_key(KeyEvent::new(KeyCode::Enter, modifiers));
+        assert!(
+            !matches!(&command, Some(Command::Steer(text)) if text.contains("@planner")),
+            "{label}: a @planner marker was steered into the coder turn: {command:?}"
+        );
+        assert!(
+            !matches!(&command, Some(Command::Submit(text)) if text.contains("@planner")),
+            "{label}: a @planner marker was submitted to the coder turn: {command:?}"
+        );
+        assert!(
+            command.is_none(),
+            "{label}: an unavailable planner lane keeps the draft and returns no coder steer, got {command:?}"
+        );
+        assert!(
+            app.queued().is_empty(),
+            "{label}: the unavailable planner draft is not queued for the coder"
+        );
+        assert!(
+            app.composer.text().contains("@planner"),
+            "{label}: the unsent text stays recoverable in the composer"
+        );
+        let last = app
+            .transcript
+            .rows()
+            .last()
+            .map(|row| row.text.clone())
+            .unwrap_or_default();
+        assert!(
+            last.contains("planner lane is not running"),
+            "{label}: the notice names the unavailable lane: {last}"
+        );
+    }
 }
 
 #[test]

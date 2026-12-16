@@ -55,6 +55,7 @@ impl App {
             Action::CopyAnswer,
             Action::OpenEditor,
             Action::ToggleAutoApprove,
+            Action::SwitchTarget,
         ];
         for action in actions {
             entries.push(PaletteEntry {

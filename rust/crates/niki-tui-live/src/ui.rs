@@ -2467,10 +2467,24 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
     let palette = app.palette;
     let rule = app.glyphs.border().horizontal_top;
     let rule_row = Rect { height: 1, ..area };
-    let rule_line = Line::from(Span::styled(
-        rule.repeat(usize::from(area.width)),
-        palette.border_style(),
-    ));
+    // The active recipient is written on the composer rule at every width so
+    // a switched composer can never be mistaken for the other lane.
+    let label = format!(" {}", app.recipient().label());
+    let label_width = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
+    let rule_line = if area.width > label_width {
+        Line::from(vec![
+            Span::styled(
+                rule.repeat(usize::from(area.width - label_width)),
+                palette.border_style(),
+            ),
+            Span::styled(label, palette.accent_style()),
+        ])
+    } else {
+        Line::from(Span::styled(
+            rule.repeat(usize::from(area.width)),
+            palette.border_style(),
+        ))
+    };
     frame.render_widget(Paragraph::new(rule_line), rule_row);
     if area.height < 2 {
         return None;

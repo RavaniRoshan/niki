@@ -198,6 +198,18 @@ pub enum EvidenceState {
     Failed,
 }
 
+impl EvidenceState {
+    /// The word the event log and the goal summary carry.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reported => "reported",
+            Self::Verified => "verified",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// The loop state carried between turns of one goal beyond the spec.
 ///
 /// `decide` stays pure; the host keeps one of these per goal and passes it

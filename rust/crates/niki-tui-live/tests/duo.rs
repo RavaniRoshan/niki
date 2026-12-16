@@ -321,3 +321,58 @@ fn drafts_and_evidence_survive_switching_sleep_and_resume() {
     assert_eq!(terminal.restore_active(), ("rank the evidence".into(), 17));
     assert!(terminal.handoff().is_none());
 }
+
+#[test]
+fn the_composer_shows_the_active_recipient_across_a_resize_and_restores_the_cursor() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use niki_tui_live::{App, SessionInfo, draw};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw(frame, app)).expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                let mut line = String::new();
+                for x in 0..buffer.area.width {
+                    line.push_str(buffer.cell((x, y)).map_or(" ", |cell| cell.symbol()));
+                }
+                line.trim_end().to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    let mut app = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: std::path::PathBuf::from("/work"),
+    });
+    for character in "fix parser".chars() {
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+    }
+    for _ in 0..4 {
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    }
+    let coder_cursor = app.composer.row_col();
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("@coder"), "{screen}");
+    assert!(screen.contains("fix parser"), "{screen}");
+
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(app.recipient().label(), "@planner");
+    let screen = render(&mut app, 160, 48);
+    assert!(screen.contains("@planner"), "{screen}");
+    assert!(!screen.contains("fix parser"), "{screen}");
+
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(app.recipient().label(), "@coder");
+    assert_eq!(app.composer.text(), "fix parser");
+    assert_eq!(app.composer.row_col(), coder_cursor);
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("@coder"), "{screen}");
+    assert!(screen.contains("fix parser"), "{screen}");
+}

@@ -677,6 +677,8 @@ pub struct App {
     queued: VecDeque<String>,
     /// Whether the turn now running was started by the goal coordinator.
     goal_turn: bool,
+    /// Index of the first check recorded during the current turn.
+    turn_check_start: usize,
     /// The session's goal coordinator: one active goal, continuation after
     /// every finished turn. Absent activity means no goal and no hooks.
     goal: crate::duo::GoalCoordinator,
@@ -940,6 +942,7 @@ impl App {
             usage: CommandUsage::default(),
             queued: VecDeque::new(),
             goal_turn: false,
+            turn_check_start: 0,
             goal: crate::duo::GoalCoordinator::new(),
             duo_terminal: crate::duo::DuoTerminal::new(),
             planner: crate::duo::PlannerLane::new(None),
@@ -1655,6 +1658,33 @@ impl App {
     #[must_use]
     pub fn queued(&self) -> &VecDeque<String> {
         &self.queued
+    }
+
+    /// Which recipient the composer currently addresses.
+    #[must_use]
+    pub fn recipient(&self) -> crate::duo::ComposeTarget {
+        self.duo_terminal.target
+    }
+
+    /// Switch the composer between recipients, filing the active draft under
+    /// the old target and restoring the new target's own text and cursor.
+    fn switch_recipient(
+        &mut self,
+        target: crate::duo::ComposeTarget,
+        current: Option<(&str, usize)>,
+    ) {
+        if target == self.duo_terminal.target {
+            return;
+        }
+        let active = self.composer.text().to_owned();
+        let cursor = self.composer.cursor();
+        let (text, at) = current.unwrap_or((&active, cursor));
+        self.duo_terminal.switch_target(target, (text, at));
+        let (text, cursor) = self.duo_terminal.restore_active();
+        self.composer.restore_draft(&text, cursor);
+        self.history.reset();
+        self.completion = None;
+        self.arguments = None;
     }
 
     /// The command list under the composer, when one is open.
@@ -2501,6 +2531,14 @@ impl App {
                 } else {
                     self.escape()
                 }
+            }
+            Action::SwitchTarget => {
+                let next = match self.duo_terminal.target {
+                    crate::duo::ComposeTarget::Coder => crate::duo::ComposeTarget::Planner,
+                    crate::duo::ComposeTarget::Planner => crate::duo::ComposeTarget::Coder,
+                };
+                self.switch_recipient(next, None);
+                None
             }
             _ => None,
         }
@@ -3540,8 +3578,18 @@ impl App {
         // Every outcome settles the goal exactly once: interruption, a limit
         // or a provider failure must reach the coordinator instead of leaving
         // the stored row running. A queued stop wins over autonomous work.
+        let evidence = if goal_turn && self.goal.active() {
+            let (state, notice) = self.goal_evidence(&result);
+            if let Some(line) = notice {
+                self.transcript.push_notice(line);
+            }
+            state
+        } else {
+            niki_goal::EvidenceState::Reported
+        };
         let mut goal_command = if goal_turn && self.goal.active() {
-            self.goal.on_turn_finished(self.sessions.as_ref(), &result)
+            self.goal
+                .on_turn_finished_with_evidence(self.sessions.as_ref(), &result, evidence)
         } else {
             None
         };
@@ -3581,6 +3629,60 @@ impl App {
         let command = self.begin_turn(text, Vec::new());
         self.goal_turn = true;
         command
+    }
+
+    /// Classify the independent evidence recorded during the goal turn.
+    ///
+    /// A failed shell check, or a passing check made stale by a later edit in
+    /// the same turn, overrides a self-reported `unmet: none`. No check in
+    /// the turn leaves the report a claim and says so in the recap.
+    fn goal_evidence(
+        &self,
+        result: &Result<RunOutcome, String>,
+    ) -> (niki_goal::EvidenceState, Option<String>) {
+        let finished = matches!(
+            result,
+            Ok(outcome)
+                if !is_cancelled(&outcome.stop) && !outcome.stop.kind().is_incomplete()
+        );
+        if !finished {
+            return (niki_goal::EvidenceState::Reported, None);
+        }
+        let start = self.turn_check_start.min(self.checks.len());
+        let Some(last) = self.checks.get(start..).and_then(|turn| turn.last()) else {
+            return (
+                niki_goal::EvidenceState::Reported,
+                Some("goal evidence: model report only (no fresh check in this turn)".to_owned()),
+            );
+        };
+        let tree = tree_stamp(&self.status.cwd);
+        let moved = matches!(last.tree_state(tree.as_deref()), checks::TreeState::Moved);
+        if !matches!(last.exit, checks::CheckExit::Exited(0)) {
+            return (
+                niki_goal::EvidenceState::Failed,
+                Some(format!(
+                    "goal check failed ({}): `{}`; the report is not accepted until a fresh check passes",
+                    last.exit.word(),
+                    last.command
+                )),
+            );
+        }
+        if last.stale_at(self.edit_serial) || moved {
+            return (
+                niki_goal::EvidenceState::Failed,
+                Some(format!(
+                    "goal evidence is stale: `{}` ran before the latest edit; check the latest files again",
+                    last.command
+                )),
+            );
+        }
+        (
+            niki_goal::EvidenceState::Verified,
+            Some(format!(
+                "goal evidence checked: `{}` exited 0",
+                last.command
+            )),
+        )
     }
 
     /// The words that close a turn, from what the run reported.
@@ -3974,6 +4076,7 @@ impl App {
         self.turn_files.clear();
         self.pending_file = None;
         self.turn_edits.clear();
+        self.turn_check_start = self.checks.len();
         self.undo_fresh = true;
         self.changes = None;
         self.workspace.expanded = None;

@@ -97,6 +97,9 @@ pub enum Action {
     /// Close the inspector, then the workspace layer, before the composer's
     /// own Escape behaviour (`escape`).
     Back,
+    /// Switch the composer between the coder and planner recipients
+    /// (`alt+x`), keeping each target's draft and cursor.
+    SwitchTarget,
 }
 
 impl Action {
@@ -142,6 +145,7 @@ impl Action {
             Self::Processes => "processes",
             Self::StopProcess => "stop-process",
             Self::Back => "back",
+            Self::SwitchTarget => "target",
             _ => "",
         }
     }
@@ -191,6 +195,7 @@ impl Action {
             "processes" => Self::Processes,
             "stop-process" => Self::StopProcess,
             "back" => Self::Back,
+            "target" => Self::SwitchTarget,
             _ => return None,
         })
     }
@@ -321,6 +326,7 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("alt+t", Action::Checks),
     ("alt+j", Action::Processes),
     ("alt+r", Action::Resize),
+    ("alt+x", Action::SwitchTarget),
 ];
 
 /// The live app's key table, replaceable per chord from `[keys]`.
@@ -614,7 +620,8 @@ impl AppState {
             | Action::Checks
             | Action::Processes
             | Action::StopProcess
-            | Action::Back => {}
+            | Action::Back
+            | Action::SwitchTarget => {}
         }
         false
     }
@@ -824,10 +831,11 @@ mod tests {
             ("alt+t", Action::Checks),
             ("alt+j", Action::Processes),
             ("alt+r", Action::Resize),
+            ("alt+x", Action::SwitchTarget),
         ] {
             assert_eq!(keys(&map, label), Some(action), "{label}");
         }
-        assert_eq!(map.bindings().len(), 36);
+        assert_eq!(map.bindings().len(), 37);
         assert_eq!(
             map.binding_for(Action::Workspace)
                 .map(|binding| binding.key),
@@ -916,6 +924,7 @@ mod tests {
             Action::Scope,
             Action::Maximize,
             Action::Back,
+            Action::SwitchTarget,
         ] {
             assert_eq!(Action::from_str(action.as_str()), Some(action));
         }

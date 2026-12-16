@@ -521,6 +521,16 @@ impl App {
                         criterion.id, criterion.text
                     ));
                 }
+                let evidence = match self.goal.last_evidence() {
+                    niki_goal::EvidenceState::Failed => {
+                        "failed or stale check; a reported met is not verified"
+                    }
+                    niki_goal::EvidenceState::Verified => "fresh check passed",
+                    niki_goal::EvidenceState::Reported => {
+                        "model report only (not independently checked)"
+                    }
+                };
+                text.push_str(&format!("\nevidence: {evidence}"));
                 self.transcript.push_notice(text);
             }
             None => self

@@ -26,6 +26,12 @@ impl App {
         let recipe = (matches!(niki_commands::parse(text), Ok(SlashCommand::Recipe(_)))
             && self.composer.text().trim() != text.trim())
         .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
+        // `/duo target` run from the palette keeps the active draft under its
+        // own recipient. A typed command replaced the draft already, so there
+        // is nothing to file under the old target.
+        let duo_draft = (matches!(niki_commands::parse(text), Ok(SlashCommand::Duo(_)))
+            && self.composer.text().trim() != text.trim())
+        .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
         self.composer.clear();
         let command = match niki_commands::parse(text) {
             Ok(command) => {
@@ -196,7 +202,25 @@ impl App {
             }
             SlashCommand::Side(how) => self.open_side(how.as_deref()),
             SlashCommand::Goal(argument) => self.set_goal(argument.as_deref()),
-            SlashCommand::Duo(argument) => self.duo_command(argument.as_deref()),
+            SlashCommand::Duo(argument) => {
+                if let Some(target) = argument
+                    .as_deref()
+                    .and_then(|argument| argument.trim().strip_prefix("target "))
+                    .and_then(|name| match name.trim() {
+                        "coder" | "@coder" => Some(crate::duo::ComposeTarget::Coder),
+                        "planner" | "@planner" => Some(crate::duo::ComposeTarget::Planner),
+                        _ => None,
+                    })
+                {
+                    let current = duo_draft
+                        .as_ref()
+                        .map(|(text, cursor)| (text.as_str(), *cursor));
+                    self.switch_recipient(target, current);
+                    None
+                } else {
+                    self.duo_command(argument.as_deref())
+                }
+            }
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;

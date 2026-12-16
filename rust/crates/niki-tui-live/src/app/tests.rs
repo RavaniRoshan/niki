@@ -61,6 +61,63 @@ fn app() -> App {
 }
 
 #[test]
+fn recipient_switches_preserve_drafts_cursors_and_inline_email_stays_plain() {
+    let mut app = app();
+    type_text(&mut app, "fix the parser cursor");
+    for _ in 0..6 {
+        let _ = press(&mut app, KeyCode::Left);
+    }
+    let coder = (app.composer.text().to_owned(), app.composer.cursor());
+    assert_eq!(coder.1, 15);
+
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(app.recipient().label(), "@planner");
+    assert_eq!(
+        app.composer.text(),
+        "",
+        "the planner starts with its own draft"
+    );
+
+    type_text(&mut app, "email ops@planner.example about the parser");
+    for _ in 0..5 {
+        let _ = press(&mut app, KeyCode::Left);
+    }
+    let planner = (app.composer.text().to_owned(), app.composer.cursor());
+
+    // `/duo target` from the palette keeps the active draft under its target.
+    app.slash("/duo target coder");
+    assert_eq!(app.recipient().label(), "@coder");
+    assert_eq!(
+        (app.composer.text().to_owned(), app.composer.cursor()),
+        coder
+    );
+
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(app.recipient().label(), "@planner");
+    assert_eq!(
+        (app.composer.text().to_owned(), app.composer.cursor()),
+        planner
+    );
+
+    // A typed `/duo target` command switches without filing the command text.
+    app.composer.clear();
+    type_text(&mut app, "/duo target coder");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(app.recipient().label(), "@coder");
+    assert_eq!(app.composer.text(), coder.0);
+
+    app.composer.restore_draft(
+        "send to ops@planner.example and @coder now",
+        "send".chars().count(),
+    );
+    let command = press(&mut app, KeyCode::Enter);
+    let Some(Command::Submit(sent)) = command else {
+        panic!("expected the coder submission, got {command:?}");
+    };
+    assert_eq!(sent, "send to ops@planner.example and @coder now");
+}
+
+#[test]
 fn park_keeps_the_composer_and_recall_restores_it() {
     let temp = tempfile::tempdir().expect("temp");
     let root = temp.path().canonicalize().expect("root");

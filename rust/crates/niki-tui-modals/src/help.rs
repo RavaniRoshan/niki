@@ -61,6 +61,7 @@ pub fn describe(action: Action) -> &'static str {
         Action::Processes => "Show the background processes a turn started",
         Action::StopProcess => "Stop the process selected in the processes pane",
         Action::Back => "Close the inspector, then return to the conversation",
+        Action::SwitchTarget => "Switch the composer between @coder and @planner",
     }
 }
 
