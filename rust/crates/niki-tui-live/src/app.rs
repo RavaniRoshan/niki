@@ -140,6 +140,8 @@ struct SavedView {
     revision: Option<String>,
     /// `git HEAD` plus `git status` digest when the view was saved.
     tree: Option<String>,
+    /// Manual planner sleep across a reopen, when one was in effect.
+    planner_sleep: Option<crate::duo::SleepReason>,
 }
 
 impl SavedView {
@@ -267,6 +269,14 @@ impl SavedView {
                 check.get("word")?.as_str()?.to_owned(),
             )),
         };
+        let planner_sleep = match value
+            .get("planner_sleep")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("manual") => Some(crate::duo::SleepReason::Manual),
+            Some("no-use") => Some(crate::duo::SleepReason::NoUsefulWork),
+            _ => None,
+        };
         Some(Self {
             snapshot: WorkspaceSnapshot {
                 open,
@@ -318,6 +328,7 @@ impl SavedView {
                 .get("tree")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            planner_sleep,
         })
     }
 
@@ -377,6 +388,11 @@ impl SavedView {
             })),
             "revision": self.revision,
             "tree": self.tree,
+            "planner_sleep": match self.planner_sleep {
+                Some(crate::duo::SleepReason::Manual) => Some("manual"),
+                Some(crate::duo::SleepReason::NoUsefulWork) => Some("no-use"),
+                None => None,
+            },
         })
     }
 }
@@ -787,6 +803,8 @@ pub struct App {
     pub(crate) workspace: WorkspaceState,
     /// What each session had selected and pinned when the person left it.
     workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// The planner sleep state remembered per session, restored with the view.
+    sleep_memory: BTreeMap<String, Option<crate::duo::SleepReason>>,
     /// The approval mode the person pinned with `/manual`, `/auto`, `/yolo`
     /// or Shift+Tab, restored with a saved session.
     pinned_mode: Option<Mode>,
@@ -988,6 +1006,7 @@ impl App {
             viewport: (80, 24),
             workspace: WorkspaceState::default(),
             workspace_memory: BTreeMap::new(),
+            sleep_memory: BTreeMap::new(),
             pinned_mode: None,
             mode_cap: None,
             host_mode_cap: None,

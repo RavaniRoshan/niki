@@ -6219,3 +6219,177 @@ fn resume_refuses_another_workspace_root_and_restoring_drops_stale_queue() {
         "stale queued intent from the previous view must not survive the restore"
     );
 }
+
+#[test]
+fn g12_resume_recovers_interrupted_goal_and_keeps_paused_state_and_manual_mode() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    assert!(matches!(
+        first.slash("/goal write handoff\nC1: handoff.txt exists"),
+        Some(Command::Submit(_))
+    ));
+    let _ = first.slash("/duo sleep");
+    let _ = first.slash("/manual");
+    first.remember_for_exit();
+
+    let mut next = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    next.attach_sessions(store(&temp));
+    type_text(&mut next, &format!("/resume {id}"));
+    let command = press(&mut next, KeyCode::Enter);
+    assert!(
+        matches!(command, Some(Command::LoadHistory(_))),
+        "resume loads history, it does not start paid work: {command:?}"
+    );
+    assert!(!next.goal.active(), "a recovered goal is not running");
+    let recovered = next.goal.recovered().expect("recovered goal");
+    assert_eq!(recovered.spec.criteria[0].id, "C1");
+    assert!(
+        next.goal.resume_command().is_none(),
+        "a recovered goal never dispatches automatically"
+    );
+    assert_eq!(
+        next.planner.sleep_reason(),
+        Some(crate::duo::SleepReason::Manual),
+        "manual pause survives restart"
+    );
+    assert_eq!(next.status.mode, Mode::Manual, "pinned Manual is retained");
+    assert_eq!(next.pinned_mode, Some(Mode::Manual));
+    let visible: String = next
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("was interrupted and did not restart") && visible.contains("criteria: C1"),
+        "the recovered criteria are visible: {visible}"
+    );
+    let store = store(&temp);
+    let sid = SessionId::from_text(&id);
+    assert!(
+        store.active_goal(&sid).expect("query").is_none(),
+        "recovery closes the stale running row"
+    );
+    let _ = next.slash("/goal");
+    let recap = next.transcript.rows().last().expect("recap");
+    assert!(
+        recap.text.contains("recovered goal") && recap.text.contains("C1"),
+        "the goal recap shows the recovered criteria: {}",
+        recap.text
+    );
+}
+
+#[test]
+fn r03_legacy_database_keeps_goals_signals_uncertainty_and_pins_manual() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let db = temp.path().join("sessions.db");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(SessionStore::open(&db).expect("store"));
+    let id = first.session_id().expect("session").to_owned();
+    let _ = first.slash("/manual");
+    first.remember_for_exit();
+    drop(first);
+
+    let spec = serde_json::to_string(&niki_goal::GoalSpec::parse(
+        "old goal one\nC1: first criterion",
+    ))
+    .expect("spec json");
+    let spec_two = serde_json::to_string(&niki_goal::GoalSpec::parse(
+        "old goal two\nC1: second criterion",
+    ))
+    .expect("spec json");
+    {
+        let raw = rusqlite::Connection::open(&db).expect("raw db");
+        raw.execute("ALTER TABLE goals DROP COLUMN legacy", [])
+            .expect("drop legacy column like an older schema");
+        raw.execute(
+            "INSERT INTO goals (session_id, goal_id, rev, state, spec, updated_at)
+             VALUES (?1, 'g1', 1, 'running', ?2, 1)",
+            rusqlite::params![id, spec],
+        )
+        .expect("legacy goal one");
+        raw.execute(
+            "INSERT INTO goals (session_id, goal_id, rev, state, spec, updated_at)
+             VALUES (?1, 'g2', 1, 'closed', ?2, 2)",
+            rusqlite::params![id, spec_two],
+        )
+        .expect("legacy goal two");
+        raw.execute(
+            "INSERT INTO goal_events
+                (session_id, goal_id, seq, event_id, rev, kind, payload, created_at)
+             VALUES (?1, 'g1', 1, 'e1', 1, 'goal.start', '{\"outcome\":\"old\"}', 1)",
+            rusqlite::params![id],
+        )
+        .expect("legacy event");
+    }
+
+    let reopened = SessionStore::open(&db).expect("reopen migrated store");
+    let sid = SessionId::from_text(&id);
+    assert!(reopened.has_legacy_goals(&sid).expect("legacy check"));
+    assert!(
+        reopened
+            .active_goal(&sid)
+            .expect("active")
+            .is_some_and(|r| r.legacy)
+    );
+    let mut next = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    next.attach_sessions(reopened);
+    type_text(&mut next, &format!("/resume {id}"));
+    let command = press(&mut next, KeyCode::Enter);
+    assert!(
+        matches!(command, Some(Command::LoadHistory(_))),
+        "opening a legacy session never starts a paid turn: {command:?}"
+    );
+    assert_eq!(next.status.mode, Mode::Manual, "pinned Manual is retained");
+    assert!(
+        next.goal.recovered().is_some_and(|record| record.legacy),
+        "the migrated running row is recovered and marked legacy"
+    );
+    let visible: String = next
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.to_lowercase().contains("legacy") && visible.contains("uncertain"),
+        "the ambiguous history is signalled: {visible}"
+    );
+    let store = store(&temp);
+    assert_eq!(
+        store.goal_events(&sid, "g1").expect("events").len(),
+        2,
+        "the original event stays and recovery records its close"
+    );
+    let after = rusqlite::Connection::open(&db).expect("readback");
+    let goals: i64 = after
+        .query_row(
+            "SELECT COUNT(*) FROM goals WHERE session_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .expect("goal count");
+    assert_eq!(goals, 2, "both legacy goal rows are retained");
+}

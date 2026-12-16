@@ -499,7 +499,13 @@ impl App {
                 record.spec.outcome,
                 self.goal.unmet().len()
             ),
-            None => "no goal is running".to_owned(),
+            None => match self.goal.recovered() {
+                Some(record) => format!(
+                    "goal {}: {} (interrupted; waiting for you to restart it)",
+                    record.goal_id, record.spec.outcome
+                ),
+                None => "no goal is running".to_owned(),
+            },
         };
         self.transcript.push_notice(format!("{planner}\n{goal}"));
         None
@@ -533,9 +539,25 @@ impl App {
                 text.push_str(&format!("\nevidence: {evidence}"));
                 self.transcript.push_notice(text);
             }
-            None => self
-                .transcript
-                .push_notice("no goal is running; /goal <outcome> sets one"),
+            None => match self.goal.recovered() {
+                Some(record) => {
+                    let criteria = record
+                        .spec
+                        .criteria
+                        .iter()
+                        .map(|criterion| criterion.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.transcript.push_notice(format!(
+                        "recovered goal {} (rev {}): {} — closed as interrupted and not running. \
+                         Criteria kept: {criteria}. Set it again with /goal to continue.",
+                        record.goal_id, record.rev, record.spec.outcome
+                    ));
+                }
+                None => self
+                    .transcript
+                    .push_notice("no goal is running; /goal <outcome> sets one"),
+            },
         }
         None
     }
@@ -1156,6 +1178,7 @@ impl App {
                 .map(|check| (check.command.clone(), check.exit.word())),
             revision: self.changes.as_ref().map(ChangeSet::revision),
             tree,
+            planner_sleep: self.planner.sleep_reason(),
         };
         let mut failure = None;
         if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref())
@@ -1176,7 +1199,10 @@ impl App {
             && let Some(oldest) = self.workspace_memory.keys().next().cloned()
         {
             self.workspace_memory.remove(&oldest);
+            self.sleep_memory.remove(&oldest);
         }
+        self.sleep_memory
+            .insert(id.clone(), self.planner.sleep_reason());
         self.workspace_memory.insert(id, snapshot);
     }
 
@@ -1190,15 +1216,28 @@ impl App {
     /// is matched against fresh bytes, so a hunk that moved reports `moved`
     /// and one that changed reports `stale` instead of pointing elsewhere.
     pub(super) fn restore_workspace(&mut self, id: &str) {
-        let snapshot = self.workspace_memory.get(id).cloned().or_else(|| {
-            let store = self.sessions.as_ref()?;
-            let payload = store.load_view(&SessionId::from_text(id)).ok().flatten()?;
-            let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
-            SavedView::parse(&value).map(|view| view.snapshot)
-        });
-        let Some(snapshot) = snapshot else {
+        let saved = self
+            .workspace_memory
+            .get(id)
+            .cloned()
+            .map(|snapshot| {
+                let sleep = self.sleep_memory.get(id).cloned().flatten();
+                (snapshot, sleep)
+            })
+            .or_else(|| {
+                let store = self.sessions.as_ref()?;
+                let payload = store.load_view(&SessionId::from_text(id)).ok().flatten()?;
+                let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
+                let view = SavedView::parse(&value)?;
+                Some((view.snapshot, view.planner_sleep))
+            });
+        let Some((snapshot, planner_sleep)) = saved else {
             return;
         };
+        if let Some(reason) = planner_sleep.clone() {
+            self.planner.sleep(reason);
+        }
+        self.sleep_memory.insert(id.to_owned(), planner_sleep);
         self.workspace_memory
             .insert(id.to_owned(), snapshot.clone());
         self.workspace.open = snapshot.open;

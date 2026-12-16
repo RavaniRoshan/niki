@@ -282,6 +282,25 @@ impl SessionStore {
         Ok(Some(record))
     }
 
+    /// Whether the session has any goal row migrated from an older schema.
+    ///
+    /// Those rows came from builds that reused one id, so their event history
+    /// may mix goals; the flag lets a viewer say so instead of trusting it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn has_legacy_goals(&self, session: &SessionId) -> Result<bool, SessionError> {
+        let present: bool = self.connection.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM goals WHERE session_id = ?1 AND legacy != 0
+             )",
+            params![session.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(present)
+    }
+
     /// The session's active (running) goal, or `None`.
     ///
     /// # Errors

@@ -194,11 +194,69 @@ impl App {
         self.scroll.reset();
         self.status.turn = TurnState::Idle;
         self.queued.clear();
+        self.goal = crate::duo::GoalCoordinator::new();
+        self.goal_turn = false;
+        self.planner = crate::duo::PlannerLane::new(None);
         self.refresh_project_policy();
         self.restore_draft();
         self.warn_unfinished();
         self.restore_workspace(id);
         self.resume_notice(id);
+        self.recover_goal_on_open();
+    }
+
+    /// Close a stale running goal left by a dead process and surface it.
+    ///
+    /// Reopening a session never restarts paid goal work on its own: the row
+    /// is closed as interrupted, its criteria and legacy status stay visible,
+    /// and the person decides whether to set the goal again.
+    fn recover_goal_on_open(&mut self) {
+        let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
+            return;
+        };
+        let legacy = store.has_legacy_goals(session).unwrap_or(false);
+        let mut coordinator = crate::duo::GoalCoordinator::new();
+        match coordinator.recover(Some(store), Some(session)) {
+            Ok(Some(record)) => {
+                let criteria = record
+                    .spec
+                    .criteria
+                    .iter()
+                    .map(|criterion| criterion.id.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let legacy_note = if record.legacy {
+                    " Legacy history: this row predates distinct goal ids and its mixed events are marked uncertain."
+                } else {
+                    ""
+                };
+                self.transcript.push_notice(format!(
+                    "goal {} (rev {}) was interrupted and did not restart: {} (criteria: {criteria}).{legacy_note} Set it again with /goal to continue.",
+                    record.goal_id, record.rev, record.spec.outcome
+                ));
+                let sleep = self.planner.sleep_reason();
+                let mut planner = crate::duo::PlannerLane::new(Some(record.spec.clone()));
+                if let Some(reason) = sleep {
+                    planner.sleep(reason);
+                }
+                self.planner = planner;
+                self.goal = coordinator;
+                if legacy && record.legacy {
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.transcript.push_notice(format!(
+                    "warning: could not recover the stored goal: {error}"
+                ));
+            }
+        }
+        if legacy {
+            self.transcript.push_notice(
+                "legacy goal history in this session is marked uncertain: an older build reused one goal id.",
+            );
+        }
     }
 
     /// Load a saved session's stored rows, the history its worker would
