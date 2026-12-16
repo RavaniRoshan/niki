@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use sha2::{Digest, Sha256};
 
 pub mod export;
+pub mod goals;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -94,6 +95,37 @@ CREATE TABLE IF NOT EXISTS recipes (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     UNIQUE (cwd, name)
+);
+CREATE TABLE IF NOT EXISTS goals (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    goal_id TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, goal_id)
+);
+CREATE TABLE IF NOT EXISTS goal_events (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    goal_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, goal_id, seq),
+    UNIQUE (session_id, goal_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS goal_requests (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    goal_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    reserved_tokens INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, goal_id, request_id)
 );
 ";
 
@@ -1816,6 +1848,8 @@ pub enum SessionError {
     Clock,
     #[error("could not allocate a unique session id")]
     IdCollision,
+    #[error("session store: the goal spec is unreadable: {0}")]
+    GoalSpec(String),
 }
 
 #[cfg(test)]

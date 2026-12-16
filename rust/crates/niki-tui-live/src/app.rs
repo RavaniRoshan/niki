@@ -665,6 +665,9 @@ pub struct App {
     usage: CommandUsage,
     /// Prompts typed while a turn was running, oldest first.
     queued: VecDeque<String>,
+    /// The session's goal coordinator: one active goal, continuation after
+    /// every finished turn. Absent activity means no goal and no hooks.
+    goal: crate::duo::GoalCoordinator,
     /// Shell allow-list the live mode consults for a `!` line.
     allow: AllowList,
     /// Programs allowed for the rest of this session by the approval dialog.
@@ -895,6 +898,7 @@ impl App {
             history: History::default(),
             usage: CommandUsage::default(),
             queued: VecDeque::new(),
+            goal: crate::duo::GoalCoordinator::new(),
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
             approver: false,
@@ -3349,11 +3353,18 @@ impl App {
         self.persist_turn();
         // A queued prompt starts itself only after a turn that finished on its
         // own terms; a limited, stopped or failed turn leaves it for the
-        // person to send.
-        if self.status.turn == TurnState::Idle
-            && let Some(prompt) = self.queued.pop_front()
-        {
-            return Some(self.begin_turn(prompt, Vec::new()));
+        // person to send. A goal's continuation rides the same rule: the
+        // coordinator decides after the queued prompt has had its turn.
+        if self.status.turn == TurnState::Idle {
+            if let Some(prompt) = self.queued.pop_front() {
+                return Some(self.begin_turn(prompt, Vec::new()));
+            }
+            if self.goal.active() {
+                let command = self.goal.on_turn_finished(self.sessions.as_ref(), &result);
+                if let Some(Command::Submit(prompt)) = command {
+                    return Some(self.begin_turn(prompt, Vec::new()));
+                }
+            }
         }
         None
     }

@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 79759b132b878cdc9a442ab4770c63720d5814ac7e0a7ea3fc1b0a337aac099e
+  source-sha256: 3facfe04c87bd54c4ae95d8c63540de080d6c536b9ec8264ae3c5b68f8e9d2cc
 -->
 # Changelog
 
@@ -15,6 +15,17 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- `/goal <outcome>` runs a bounded goal inside the session. Lines shaped
+  `C1: what must be true` under the outcome are its criteria; the turn
+  report ends each turn with an `unmet:` line, and the session keeps
+  working through the criteria on its own — the next turn starts itself
+  from a fresh continuation prompt until every criterion holds with
+  evidence, two failed turns in a row stop the loop, and a cancel stops
+  the goal for good. `/goal` alone shows the criteria and what is still
+  unmet; `/goal stop` closes the goal. The record persists in the session
+  store alongside the transcript, so a restart can read the active goal
+  and its event log back. This is the Solo half of the Duo plan's goal
+  record; the second lane arrives later.
 - Resizable workspace panes and an activity dock. The rail, inspector and
   dock boundaries drag with the pointer and resize from the keyboard
   (`F2`/`Alt+R`, arrows to move, `Enter` to keep, `Esc` to put the starting

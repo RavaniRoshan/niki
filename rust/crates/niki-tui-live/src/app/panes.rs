@@ -357,6 +357,79 @@ impl App {
     /// Open a side session beside this one: empty, from the selected
     /// evidence, or as a snapshot of this conversation.
     ///
+    /// `/goal`: set the session's goal, or show the active one.
+    ///
+    /// The argument is the outcome; lines shaped `C<N>: sentence` are its
+    /// criteria. With an argument the goal is recorded (when the session is
+    /// saved), announced, and the first turn starts immediately. Without
+    /// one, the active goal's coverage is shown: every criterion and what
+    /// the last turn reported about it. `/goal stop` closes the goal.
+    pub(super) fn set_goal(&mut self, argument: Option<&str>) -> Option<Command> {
+        let Some(argument) = argument.map(str::trim).filter(|text| !text.is_empty()) else {
+            return self.show_goal();
+        };
+        if argument.eq_ignore_ascii_case("stop") {
+            if self.goal.active() {
+                self.goal.stop(self.sessions.as_ref());
+                self.transcript
+                    .push_notice("goal stopped; the criteria stay on record");
+            } else {
+                self.transcript.push_notice("no goal is running");
+            }
+            return None;
+        }
+        let spec = niki_goal::GoalSpec::parse(argument);
+        if spec.criteria.is_empty() {
+            self.transcript.push_notice(
+                "a goal needs a finish line: add lines shaped `C1: what must be true` \
+                 under the outcome, or /goal stop to end the current one",
+            );
+            return None;
+        }
+        match self
+            .goal
+            .start(self.sessions.as_ref(), self.session.as_ref(), argument)
+        {
+            Ok(Some((goal_id, spec))) => {
+                self.transcript
+                    .push_notice(crate::duo::goal_notice(&spec, &goal_id));
+                let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                Some(self.begin_turn(prompt, Vec::new()))
+            }
+            Ok(None) => None,
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("warning: the goal is not saved: {error:#}"));
+                None
+            }
+        }
+    }
+
+    /// `/goal` with no argument: what the goal asks and what is still unmet.
+    fn show_goal(&mut self) -> Option<Command> {
+        match self.goal.goal() {
+            Some(record) => {
+                let mut text = format!("goal {}: {}", record.goal_id, record.spec.outcome);
+                for criterion in &record.spec.criteria {
+                    let state = if self.goal.unmet().iter().any(|id| id == &criterion.id) {
+                        "unmet"
+                    } else {
+                        "reported met"
+                    };
+                    text.push_str(&format!(
+                        "\n  {}: {} ({state})",
+                        criterion.id, criterion.text
+                    ));
+                }
+                self.transcript.push_notice(text);
+            }
+            None => self
+                .transcript
+                .push_notice("no goal is running; /goal <outcome> sets one"),
+        }
+        None
+    }
+
     /// The side session is a separate view and worker the supervisor owns;
     /// this turn keeps running there and here either way. Without a
     /// supervisor there is nowhere for it to live, so it says so.

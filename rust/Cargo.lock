@@ -1033,6 +1033,15 @@ name = "niki-fuzzy"
 version = "2.10.0"
 
 [[package]]
+name = "niki-goal"
+version = "2.10.0"
+dependencies = [
+ "niki-provider",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "niki-hooks"
 version = "2.10.0"
 dependencies = [
@@ -1115,6 +1124,7 @@ dependencies = [
 name = "niki-session"
 version = "2.10.0"
 dependencies = [
+ "niki-goal",
  "niki-provider",
  "rusqlite",
  "serde_json",
@@ -1188,6 +1198,7 @@ dependencies = [
  "niki-config",
  "niki-exec",
  "niki-fuzzy",
+ "niki-goal",
  "niki-policy",
  "niki-preview",
  "niki-provider",

@@ -187,6 +187,7 @@ impl App {
                 None
             }
             SlashCommand::Side(how) => self.open_side(how.as_deref()),
+            SlashCommand::Goal(argument) => self.set_goal(argument.as_deref()),
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;
