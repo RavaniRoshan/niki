@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e9199fd226bc1fe67fc68166c11216348d1364889d9df070443ff508686de87e
+  source-sha256: e892ece5079e577ce15c76c43fd9344d2c3868a2cdad5d960d003173ab060d53
 -->
 # Changelog
 
@@ -15,6 +15,15 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- The Duo terminal: `@planner` and `@coder` address either lane from the
+  composer, each target keeps its own draft and cursor across switches and
+  resizes, and a handoff line records the newest update. `/duo <outcome>`
+  starts the pair behind an explicit experimental warning naming the
+  allowance and that online research stays off; `/duo` shows status,
+  `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the
+  planner lane, whose decision history survives sleep and resume. Sending
+  to the planner while it is not running answers with a notice instead of
+  steering the Coder.
 - The Duo planning half: a decision policy, a restricted planner role and
   typed peer messages. Decisions are classified (routine, meaningful,
   architecture, authority) and carry an authorized default; on silence a

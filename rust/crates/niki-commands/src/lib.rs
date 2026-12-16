@@ -90,6 +90,11 @@ pub enum SlashCommand {
     Docs,
     /// Print where to file an issue.
     Feedback,
+    /// Start a goal with a second, read-only planner lane (`/duo <outcome>`,
+    /// which shows the experimental warning first), or control the pair:
+    /// `sleep`, `wake`, `pause`, `resume`, `stop`, `solo`, or no argument
+    /// for status. The lanes share one goal; the planner never writes.
+    Duo(Option<String>),
     /// Try a prompt more than once in separate worktrees, list the takes,
     /// show one's diff, keep one, or drop them.
     Takes(Option<String>),
@@ -197,6 +202,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/drafts",
         summary: "List parked drafts and put one back in the composer",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/duo",
+        summary: "Run the goal with a read-only planner beside the coder (experimental)",
         aliases: &[],
     },
     CommandInfo {
@@ -546,6 +556,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/tokens" => SlashCommand::Cost,
         "/tools" => SlashCommand::Tools,
         "/takes" => SlashCommand::Takes(remainder(text)),
+        "/duo" => SlashCommand::Duo(remainder(text)),
         "/undo" => SlashCommand::Undo,
         "/update" => SlashCommand::Update,
         "/skills" => SlashCommand::Skills,
@@ -625,6 +636,8 @@ mod tests {
             (SlashCommand::Threads, "/threads"),
             (SlashCommand::Tools, "/tools"),
             (SlashCommand::Takes(None), "/takes"),
+            (SlashCommand::Duo(None), "/duo"),
+            (SlashCommand::Duo(Some("sleep".to_owned())), "/duo sleep"),
             (SlashCommand::Undo, "/undo"),
             (SlashCommand::Update, "/update"),
             (SlashCommand::Skills, "/skills"),
@@ -674,7 +687,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 52);
+        assert_eq!(listed.len(), 53);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

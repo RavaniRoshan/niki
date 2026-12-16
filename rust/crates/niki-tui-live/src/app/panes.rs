@@ -405,6 +405,96 @@ impl App {
         }
     }
 
+    /// `/duo`: the pair's control surface.
+    ///
+    /// `/duo <outcome>` shows the experimental warning and starts the goal
+    /// with the planner lane enabled. `/duo` alone reports both lanes;
+    /// `sleep`, `wake`, `stop` and `solo` route to the planner's state
+    /// machine. This revision runs one worker (the coder) with the planner
+    /// as a scheduled, read-only lane; the second worker slot is the next
+    /// step and `/duo` says so rather than pretending.
+    pub(super) fn duo_command(&mut self, argument: Option<&str>) -> Option<Command> {
+        let Some(argument) = argument.map(str::trim).filter(|text| !text.is_empty()) else {
+            return self.duo_status();
+        };
+        match argument {
+            "sleep" => {
+                self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.transcript
+                    .push_notice("planner sleeping; /duo wake to bring it back");
+            }
+            "wake" => {
+                self.planner.wake(true);
+                self.transcript.push_notice("planner awake");
+            }
+            "stop" | "solo" => {
+                self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.goal.stop(self.sessions.as_ref());
+                self.transcript
+                    .push_notice("duo stopped; the goal is closed and the planner sleeps");
+            }
+            "pause" | "resume" => {
+                self.transcript
+                    .push_notice("duo pause/resume arrive with the second worker lane");
+            }
+            _ => {
+                // An outcome: warn, then start the goal with the planner.
+                let spec = niki_goal::GoalSpec::parse(argument);
+                if spec.criteria.is_empty() {
+                    self.transcript.push_notice(
+                        "/duo needs criteria lines shaped `C1: what must be true` \
+                         under the outcome, like /goal",
+                    );
+                    return None;
+                }
+                self.transcript.push_notice(
+                    "Duo is experimental. Two agents can use substantially more \
+                     tokens: the planner reads project context and works ahead \
+                     while the coder runs, under the same providers. Online \
+                     research is off. Billing can differ from these estimates.",
+                );
+                match self
+                    .goal
+                    .start(self.sessions.as_ref(), self.session.as_ref(), argument)
+                {
+                    Ok(Some((goal_id, spec))) => {
+                        self.planner = crate::duo::PlannerLane::new(Some(spec.clone()));
+                        self.transcript
+                            .push_notice(crate::duo::goal_notice(&spec, &goal_id));
+                        let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                        return Some(self.begin_turn(prompt, Vec::new()));
+                    }
+                    Ok(None) => return None,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("warning: the goal is not saved: {error:#}"));
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `/duo` with no argument: both lanes' state.
+    fn duo_status(&mut self) -> Option<Command> {
+        let planner = match self.planner.sleep_reason() {
+            Some(reason) => format!("planner: asleep ({})", reason.label()),
+            None => "planner: awake and investigating".to_owned(),
+        };
+        let goal = match self.goal.goal() {
+            Some(record) => format!(
+                "goal {}: {} ({} unmet)",
+                record.goal_id,
+                record.spec.outcome,
+                self.goal.unmet().len()
+            ),
+            None => "no goal is running".to_owned(),
+        };
+        self.transcript.push_notice(format!("{planner}\n{goal}"));
+        None
+    }
+
     /// `/goal` with no argument: what the goal asks and what is still unmet.
     fn show_goal(&mut self) -> Option<Command> {
         match self.goal.goal() {

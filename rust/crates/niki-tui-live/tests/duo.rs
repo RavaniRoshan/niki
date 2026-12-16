@@ -282,3 +282,42 @@ fn the_planner_registry_refuses_every_writing_tool() {
         assert!(planner_tool_forbidden(name), "{name} must be refused");
     }
 }
+
+#[test]
+fn drafts_and_evidence_survive_switching_sleep_and_resume() {
+    // F03 exit condition: each target keeps its own draft across a switch,
+    // a resize cannot reach composer state, and a sleep/wake cycle keeps
+    // the planner's decision history intact.
+    use niki_goal::{Decision, DecisionClass};
+    use niki_tui_live::duo::{ComposeTarget, DuoTerminal, PlannerLane, SleepReason};
+
+    let mut terminal = DuoTerminal::new();
+    terminal.switch_target(ComposeTarget::Planner, ("fix the parser", 14));
+    assert_eq!(terminal.restore_active().0, "");
+    terminal.switch_target(ComposeTarget::Coder, ("rank the evidence", 17));
+    assert_eq!(terminal.restore_active(), ("fix the parser".into(), 14));
+
+    let mut planner = PlannerLane::new(Some(GoalSpec::parse(
+        "inspect the evidence\nC1: findings recorded",
+    )));
+    planner.decisions_mut().record(Decision::new(
+        "d1",
+        "which evidence ranks first?",
+        DecisionClass::Routine,
+        None::<String>,
+        "keep the citation order",
+    ));
+    planner.sleep(SleepReason::Manual);
+    assert!(!planner.eligible());
+    planner.wake(true);
+    assert!(planner.eligible());
+    assert_eq!(
+        planner.decisions().get("d1").map(|d| d.id.as_str()),
+        Some("d1")
+    );
+
+    // Resuming the planner target restores its own draft and cursor.
+    terminal.switch_target(ComposeTarget::Planner, ("fix the parser", 14));
+    assert_eq!(terminal.restore_active(), ("rank the evidence".into(), 17));
+    assert!(terminal.handoff().is_none());
+}

@@ -10,6 +10,7 @@
 //! method here treats "no planner" as the normal case, which is what makes
 //! the silent-Planner fixture a test of the coordinator alone.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use niki_agent::RunOutcome;
@@ -192,6 +193,167 @@ pub fn peer_block(messages: &[PeerMessage]) -> String {
     }
     block.push_str("--- end peer messages ---");
     block
+}
+
+/// The composer's target: which lane the draft is addressed to.
+///
+/// The plan's §5 rule: one input, a persistent target marker, and a
+/// separate draft per target. Parsing accepts only a leading `@planner` or
+/// `@coder` token — a pasted file that mentions the word is text, not a
+/// command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum ComposeTarget {
+    /// The writer lane: the default target, what a bare Enter reaches.
+    #[default]
+    Coder,
+    /// The read-only lane, addressed with `@planner …`.
+    Planner,
+}
+
+impl ComposeTarget {
+    /// The word the marker and the status line show.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Coder => "@coder",
+            Self::Planner => "@planner",
+        }
+    }
+
+    /// The [`PeerRole`] this target delivers to.
+    #[must_use]
+    pub fn role(self) -> PeerRole {
+        match self {
+            Self::Coder => PeerRole::Coder,
+            Self::Planner => PeerRole::Planner,
+        }
+    }
+
+    /// Split a leading target token off a draft line.
+    ///
+    /// `@planner rest` becomes (`Planner`, `rest`); `@coder rest` keeps the
+    /// default target and drops the token. Anything else — including a line
+    /// where the token appears later, or an email address — keeps the whole
+    /// text for the current target.
+    #[must_use]
+    pub fn parse_prefix(text: &str) -> (Option<Self>, &str) {
+        let trimmed = text.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("@planner") {
+            let rest = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+            return (Some(Self::Planner), rest);
+        }
+        if let Some(rest) = trimmed.strip_prefix("@coder") {
+            let rest = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+            return (Some(Self::Coder), rest);
+        }
+        (None, text)
+    }
+}
+
+/// The per-target drafts of one session.
+///
+/// The plan's rejection rule, made structural: a destination change that
+/// would silently send the wrong draft cannot happen, because each target
+/// owns its text. Switching the marker swaps the composer's contents; both
+/// drafts survive the switch, a resize and a resume within the session.
+#[derive(Debug, Default)]
+pub struct TargetDrafts {
+    drafts: BTreeMap<ComposeTarget, (String, usize)>,
+}
+
+impl TargetDrafts {
+    /// Empty drafts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// File `text` and `cursor` under `target`.
+    pub fn stash(&mut self, target: ComposeTarget, text: &str, cursor: usize) {
+        if text.trim().is_empty() {
+            self.drafts.remove(&target);
+            return;
+        }
+        self.drafts.insert(target, (text.to_owned(), cursor));
+    }
+
+    /// Take the draft filed for `target`, empty when nothing was typed.
+    #[must_use]
+    pub fn restore(&self, target: ComposeTarget) -> (String, usize) {
+        self.drafts
+            .get(&target)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), 0))
+    }
+
+    /// Whether `target` has a draft with content.
+    #[must_use]
+    pub fn has_draft(&self, target: ComposeTarget) -> bool {
+        self.drafts.contains_key(&target)
+    }
+}
+
+/// The paired lanes' shared terminal state (plan §5).
+///
+/// This is the small part of the dual UX the state layer owns: the
+/// composer target, the per-target drafts and the handoff line. Layout and
+/// rendering stay in `ui.rs`; sleep/wake routing stays in
+/// [`PlannerLane`].
+#[derive(Debug, Default)]
+pub struct DuoTerminal {
+    /// Which lane the composer addresses.
+    pub target: ComposeTarget,
+    /// The drafts, one per target.
+    drafts: TargetDrafts,
+    /// The newest handoff line, when one was recorded.
+    handoff: Option<String>,
+}
+
+impl DuoTerminal {
+    /// A terminal state targeting the coder, as a session starts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Switch the composer target, keeping both drafts intact.
+    ///
+    /// Returns the text and cursor to put in the composer: the draft the
+    /// new target owns.
+    pub fn switch_target(&mut self, target: ComposeTarget, current: (&str, usize)) {
+        if target == self.target {
+            return;
+        }
+        self.drafts.stash(self.target, current.0, current.1);
+        self.target = target;
+    }
+
+    /// The text and cursor the active target's composer should show.
+    #[must_use]
+    pub fn restore_active(&self) -> (String, usize) {
+        self.drafts.restore(self.target)
+    }
+
+    /// Whether the active target holds a draft.
+    #[must_use]
+    pub fn active_has_draft(&self) -> bool {
+        self.drafts.has_draft(self.target)
+    }
+
+    /// Record a handoff line: one fact about the lanes' exchange.
+    ///
+    /// The plan's handoff row: "D1 accepted by Coder · applies to
+    /// persistence · parser unchanged". The newest line wins; the
+    /// decision history keeps the full record.
+    pub fn note_handoff(&mut self, line: impl Into<String>) {
+        self.handoff = Some(line.into());
+    }
+
+    /// The newest handoff line, when one exists.
+    #[must_use]
+    pub fn handoff(&self) -> Option<&str> {
+        self.handoff.as_deref()
+    }
 }
 
 /// Why a lane is asleep (plan §4).
@@ -791,5 +953,64 @@ mod tests {
         assert_eq!(PeerRole::Coder.label(), "coder");
         assert_eq!(PeerRole::Planner.label(), "planner");
         assert_eq!(PeerRole::Coder.other(), PeerRole::Planner);
+    }
+
+    #[test]
+    fn target_prefix_parses_only_a_leading_token() {
+        let (target, rest) = ComposeTarget::parse_prefix("@planner what about retries?");
+        assert_eq!(target, Some(ComposeTarget::Planner));
+        assert_eq!(rest, "what about retries?");
+        let (target, rest) = ComposeTarget::parse_prefix("@coder keep going");
+        assert_eq!(target, Some(ComposeTarget::Coder));
+        assert_eq!(rest, "keep going");
+        // A mention mid-line is text, not a command.
+        let (target, rest) = ComposeTarget::parse_prefix("see the note from @planner yesterday");
+        assert_eq!(target, None);
+        assert_eq!(rest, "see the note from @planner yesterday");
+        // An email is text.
+        let (target, rest) = ComposeTarget::parse_prefix("mail me at user@planner.example");
+        assert_eq!(target, None);
+        assert_eq!(rest, "mail me at user@planner.example");
+    }
+
+    #[test]
+    fn drafts_survive_a_target_switch() {
+        let mut terminal = DuoTerminal::new();
+        // The coder draft is what the composer holds now.
+        terminal.switch_target(ComposeTarget::Planner, ("fix the parser", 4));
+        assert_eq!(terminal.target, ComposeTarget::Planner);
+        // The planner composer starts with its own (empty) draft.
+        let (text, cursor) = terminal.restore_active();
+        assert!(text.is_empty());
+        assert_eq!(cursor, 0);
+        // Type into the planner draft, then switch back.
+        terminal.switch_target(ComposeTarget::Coder, ("which db?", 9));
+        assert_eq!(terminal.target, ComposeTarget::Coder);
+        let (text, _) = terminal.restore_active();
+        assert_eq!(text, "fix the parser");
+        // The planner draft survived too.
+        terminal.switch_target(ComposeTarget::Planner, ("", 0));
+        let (text, cursor) = terminal.restore_active();
+        assert_eq!(text, "which db?");
+        assert_eq!(cursor, 9);
+    }
+
+    #[test]
+    fn handoff_records_the_newest_line() {
+        let mut terminal = DuoTerminal::new();
+        assert!(terminal.handoff().is_none());
+        terminal.note_handoff("D1 accepted by Coder · applies to persistence");
+        assert_eq!(
+            terminal.handoff(),
+            Some("D1 accepted by Coder · applies to persistence")
+        );
+        terminal.note_handoff("D2 published by Planner");
+        assert_eq!(terminal.handoff(), Some("D2 published by Planner"));
+    }
+
+    #[test]
+    fn target_roles_route_to_the_right_lane() {
+        assert_eq!(ComposeTarget::Planner.role(), PeerRole::Planner);
+        assert_eq!(ComposeTarget::Coder.role(), PeerRole::Coder);
     }
 }

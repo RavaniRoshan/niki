@@ -668,6 +668,12 @@ pub struct App {
     /// The session's goal coordinator: one active goal, continuation after
     /// every finished turn. Absent activity means no goal and no hooks.
     goal: crate::duo::GoalCoordinator,
+    /// The dual-lane terminal state: composer target, per-target drafts and
+    /// the newest handoff line. Filled by the `@planner`/`@coder` grammar.
+    duo_terminal: crate::duo::DuoTerminal,
+    /// The planner lane's runtime state: decisions, sleep and the goal it
+    /// investigates for. Inert (asleep, no goal) until `/duo` enables it.
+    planner: crate::duo::PlannerLane,
     /// Shell allow-list the live mode consults for a `!` line.
     allow: AllowList,
     /// Programs allowed for the rest of this session by the approval dialog.
@@ -899,6 +905,8 @@ impl App {
             usage: CommandUsage::default(),
             queued: VecDeque::new(),
             goal: crate::duo::GoalCoordinator::new(),
+            duo_terminal: crate::duo::DuoTerminal::new(),
+            planner: crate::duo::PlannerLane::new(None),
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
             approver: false,
@@ -3552,6 +3560,28 @@ impl App {
             self.history.reset();
             let text = self.adopt_completion(&text);
             return self.slash(&text);
+        }
+        // A leading `@planner` addresses the read-only lane as typed peer
+        // data; it never steers the coder's running turn. `@coder` drops
+        // the token and continues below, so an explicit address and a bare
+        // line reach the writer the same way.
+        let (target, text) = {
+            let (target, rest) = crate::duo::ComposeTarget::parse_prefix(&text);
+            (target.unwrap_or(self.duo_terminal.target), rest.to_owned())
+        };
+        if text.is_empty() {
+            return None;
+        }
+        if target == crate::duo::ComposeTarget::Planner {
+            self.history.record(&text);
+            self.transcript.push_user(format!("@planner {text}"));
+            self.scroll.reset();
+            self.transcript.push_notice(
+                "the planner lane is not running yet; start it with /duo <outcome> to \
+                 deliver this message",
+            );
+            self.composer.clear();
+            return None;
         }
         if self.status.turn.is_busy() {
             if self.has_attached(&text) {
