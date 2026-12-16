@@ -447,12 +447,18 @@ impl App {
                     );
                     return None;
                 }
-                self.transcript.push_notice(
-                    "Duo is experimental. Two agents can use substantially more \
-                     tokens: the planner reads project context and works ahead \
-                     while the coder runs, under the same providers. Online \
-                     research is off. Billing can differ from these estimates.",
-                );
+                let (total, planner) = self.config.as_ref().map_or((100_000, 25_000), |config| {
+                    (config.duo.max_total_tokens, config.duo.max_planner_tokens)
+                });
+                self.transcript.push_notice(format!(
+                    "Duo is experimental. Two lanes can use substantially more \
+                     tokens: the planner is designed to read project context and \
+                     work ahead while the coder runs, under the same providers. \
+                     This run has a {total}-token allowance, including up to \
+                     {planner} for planning. Online research is off. Billing can \
+                     differ from these estimates. The live planner worker is not \
+                     running in this beta."
+                ));
                 match self
                     .goal
                     .start(self.sessions.as_ref(), self.session.as_ref(), argument)
