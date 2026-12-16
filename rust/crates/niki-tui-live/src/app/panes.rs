@@ -394,7 +394,7 @@ impl App {
                 self.transcript
                     .push_notice(crate::duo::goal_notice(&spec, &goal_id));
                 let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
-                Some(self.begin_goal_turn(prompt))
+                self.begin_goal_turn(prompt)
             }
             Ok(None) => None,
             Err(error) => {
@@ -468,7 +468,7 @@ impl App {
                         self.transcript
                             .push_notice(crate::duo::goal_notice(&spec, &goal_id));
                         let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
-                        return Some(self.begin_turn(prompt, Vec::new()));
+                        return self.begin_goal_turn(prompt);
                     }
                     Ok(None) => return None,
                     Err(error) => {

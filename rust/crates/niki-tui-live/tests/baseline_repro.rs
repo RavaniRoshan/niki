@@ -582,3 +582,136 @@ fn g11_close_fault_leaves_no_silent_running_row() {
         coordinator.active()
     );
 }
+
+#[test]
+fn g11_reservation_fault_blocks_dispatch_settles_spend_and_reopens_cleanly() {
+    let temp = TempDir::new().expect("tempdir");
+    let (mut app, db) = app_with_store(temp.path());
+    let session = app.session_id().expect("session").to_owned();
+
+    // A normal goal turn writes its reservation before the submit escapes.
+    assert!(matches!(
+        start_goal(&mut app, "write handoff", &[("C1", "handoff.txt exists")]),
+        Some(Command::Submit(_))
+    ));
+    let sid = niki_session::SessionId::from_text(&session);
+    let store = niki_session::SessionStore::open(&db).expect("reopen store");
+    let goal_id = store
+        .active_goal(&sid)
+        .expect("active query")
+        .expect("active goal")
+        .goal_id;
+    let reserved = store
+        .outstanding_goal_reservations(&sid, &goal_id)
+        .expect("reservations");
+    assert_eq!(
+        reserved.len(),
+        1,
+        "the first request reserves before dispatch: {reserved:?}"
+    );
+    let first_request = reserved[0].0.clone();
+
+    // Fault the next reservation write; the continuation must not dispatch.
+    let other = rusqlite::Connection::open(&db).expect("second connection");
+    other
+        .execute_batch(
+            "CREATE TRIGGER fail_reservation BEFORE INSERT ON goal_requests \
+             BEGIN SELECT RAISE(ABORT, 'reservation write failed'); END;",
+        )
+        .expect("fault reservation");
+    let next = app.finish(Ok(outcome("wrote part\nunmet: C1", StopReason::EndTurn)));
+    assert!(
+        next.is_none(),
+        "a failed reservation must block the paid continuation: {next:?}"
+    );
+    let visible: String = app
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("token reservation was not saved")
+            && visible.contains("no paid request was sent"),
+        "the fault and the blocked dispatch are visible: {visible}"
+    );
+
+    // The completed first request settled, and the failed reservation left no row.
+    let reopened = niki_session::SessionStore::open(&db).expect("reopen store");
+    let outstanding = reopened
+        .outstanding_goal_reservations(&sid, &goal_id)
+        .expect("reservations after fault");
+    assert!(
+        outstanding.is_empty(),
+        "no reservation stays open after settlement and the failed write: {outstanding:?}"
+    );
+    let state: String = other
+        .query_row(
+            "SELECT state FROM goal_requests WHERE session_id = ?1 AND goal_id = ?2 AND request_id = ?3",
+            rusqlite::params![sid.as_str(), &goal_id, &first_request],
+            |row| row.get(0),
+        )
+        .expect("first request row");
+    assert_eq!(state, "spent", "the completed request is settled");
+
+    // Reopen: the stale running row is recovered for a person, never restarted.
+    let mut recovered = niki_tui_live::duo::GoalCoordinator::new();
+    let record = recovered
+        .recover(Some(&reopened), Some(&sid))
+        .expect("recover");
+    assert!(
+        record.is_some(),
+        "the running goal from the faulted process is recovered"
+    );
+    assert!(
+        recovered.resume_command().is_none(),
+        "a recovered goal must not dispatch paid work automatically"
+    );
+    assert!(
+        reopened.active_goal(&sid).expect("active query").is_none(),
+        "recovery closes the stale running row"
+    );
+}
+
+#[test]
+fn g11_reservation_fault_before_first_dispatch_leaves_no_request() {
+    let temp = TempDir::new().expect("tempdir");
+    let (mut app, db) = app_with_store(temp.path());
+    let other = rusqlite::Connection::open(&db).expect("second connection");
+    other
+        .execute_batch(
+            "CREATE TRIGGER fail_reservation BEFORE INSERT ON goal_requests \
+             BEGIN SELECT RAISE(ABORT, 'reservation write failed'); END;",
+        )
+        .expect("fault reservation");
+
+    let next = start_goal(&mut app, "write handoff", &[("C1", "handoff.txt exists")]);
+    assert!(
+        next.is_none(),
+        "a first-turn reservation fault must not emit a paid request: {next:?}"
+    );
+    assert!(
+        !app.status.turn.is_busy(),
+        "no turn starts when its reservation cannot be saved"
+    );
+    let visible: String = app
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        visible.contains("goal turn not dispatched")
+            && visible.contains("no paid request was sent"),
+        "the blocked first dispatch is visible: {visible}"
+    );
+    let count: i64 = other
+        .query_row("SELECT COUNT(*) FROM goal_requests", [], |row| row.get(0))
+        .expect("request count");
+    assert_eq!(
+        count, 0,
+        "no reservation row exists for the blocked dispatch"
+    );
+}

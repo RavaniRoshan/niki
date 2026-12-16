@@ -3593,6 +3593,14 @@ impl App {
         } else {
             None
         };
+        if goal_turn
+            && self.goal.persistence_fault()
+            && let Some(error) = self.goal.last_error()
+        {
+            self.transcript.push_notice(format!(
+                "goal persistence fault: {error}; further goal dispatch is blocked until a new goal is set"
+            ));
+        }
         if cancelled {
             self.queued.clear();
             if !goal_turn && self.goal.active() {
@@ -3609,7 +3617,7 @@ impl App {
             return Some(self.begin_turn(prompt, Vec::new()));
         }
         if let Some(Command::Submit(prompt)) = goal_command.take() {
-            return Some(self.begin_goal_turn(prompt));
+            return self.begin_goal_turn(prompt);
         }
         // An unrelated follow-up turn must not satisfy or close the goal;
         // once it ends, the goal's own continuation resumes from its state.
@@ -3619,16 +3627,32 @@ impl App {
             && self.goal.active()
             && let Some(Command::Submit(prompt)) = self.goal.resume_command()
         {
-            return Some(self.begin_goal_turn(prompt));
+            return self.begin_goal_turn(prompt);
         }
         None
     }
 
-    /// Begin a turn the goal coordinator drives.
-    fn begin_goal_turn(&mut self, text: String) -> Command {
+    /// Begin a turn the goal coordinator drives, after reserving its tokens.
+    ///
+    /// A reservation that cannot be written stops the turn before a paid
+    /// request can leave and leaves the coordinator faulted.
+    fn begin_goal_turn(&mut self, text: String) -> Option<Command> {
+        let reservation = self
+            .config
+            .as_ref()
+            .map_or(100_000, |config| u64::from(config.duo.max_total_tokens));
+        if let Err(error) = self
+            .goal
+            .reserve_dispatch(self.sessions.as_ref(), reservation)
+        {
+            self.transcript.push_notice(format!(
+                "goal turn not dispatched: the token reservation was not saved ({error}); no paid request was sent"
+            ));
+            return None;
+        }
         let command = self.begin_turn(text, Vec::new());
         self.goal_turn = true;
-        command
+        Some(command)
     }
 
     /// Classify the independent evidence recorded during the goal turn.

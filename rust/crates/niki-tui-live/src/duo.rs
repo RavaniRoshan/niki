@@ -504,6 +504,10 @@ pub struct GoalCoordinator {
     next_local_id: u32,
     /// The evidence attached to the most recently settled turn.
     last_evidence: EvidenceState,
+    /// Counter for request reservations under the active goal.
+    request_seq: u64,
+    /// The reservation written for the turn in flight, settled on finish.
+    active_request: Option<String>,
 }
 
 impl GoalCoordinator {
@@ -554,6 +558,8 @@ impl GoalCoordinator {
         self.goal = Some(record);
         self.progress = GoalProgress::new();
         self.last_evidence = EvidenceState::Reported;
+        self.request_seq = 0;
+        self.active_request = None;
         self.unmet = spec.criteria.iter().map(|c| c.id.clone()).collect();
         Ok(Some((goal_id, spec)))
     }
@@ -678,6 +684,58 @@ impl GoalCoordinator {
         first_prompt(spec)
     }
 
+    /// Reserve tokens for the next goal turn before it is dispatched.
+    ///
+    /// The reservation must be durable before the provider request leaves;
+    /// a failed write blocks dispatch instead of running with unpersisted
+    /// state. In-memory goals (no session store) have nothing to reserve.
+    ///
+    /// # Errors
+    ///
+    /// Returns the visible error when the reservation write fails. The
+    /// coordinator stays faulted and refuses further goal dispatch.
+    pub fn reserve_dispatch(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        reserved_tokens: u64,
+    ) -> Result<(), String> {
+        if self.persistence_fault {
+            return Err(self
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "goal persistence is blocked".to_owned()));
+        }
+        let Some(record) = self.goal.as_ref() else {
+            return Ok(());
+        };
+        let (Some(store), Some(session)) = (store, &self.session) else {
+            return Ok(());
+        };
+        self.request_seq = self.request_seq.saturating_add(1);
+        let request_id = format!("{}-turn-{}", record.goal_id, self.request_seq);
+        if let Err(error) = store.reserve_goal_tokens(
+            session,
+            &record.goal_id,
+            &request_id,
+            "coder",
+            reserved_tokens,
+        ) {
+            self.record_fault(&error);
+            return Err(self
+                .last_error
+                .clone()
+                .unwrap_or_else(|| format!("{error}")));
+        }
+        self.active_request = Some(request_id);
+        Ok(())
+    }
+
+    /// The request id reserved for the turn in flight, when one exists.
+    #[must_use]
+    pub fn active_request(&self) -> Option<&str> {
+        self.active_request.as_deref()
+    }
+
     /// The continuation prompt for the current goal state, when one waits.
     pub fn resume_command(&self) -> Option<Command> {
         if self.persistence_fault {
@@ -759,6 +817,21 @@ impl GoalCoordinator {
                 record.goal_id, record.rev
             ));
             return None;
+        }
+        if let (Some(store), Some(session)) = (store, &self.session)
+            && let Some(request_id) = self.active_request.take()
+            && let Ok(ran) = outcome
+        {
+            let actual = ran
+                .usage
+                .input_tokens
+                .saturating_add(ran.usage.output_tokens);
+            if let Err(error) =
+                store.settle_goal_tokens(session, &record.goal_id, &request_id, actual)
+            {
+                self.record_fault(&error);
+                return None;
+            }
         }
         let kind = match outcome {
             Ok(ran) => TurnKind::from(StopKind::from(&ran.stop)),
@@ -844,6 +917,7 @@ impl GoalCoordinator {
         self.unmet.clear();
         self.goal = None;
         self.progress = GoalProgress::new();
+        self.active_request = None;
         true
     }
 
