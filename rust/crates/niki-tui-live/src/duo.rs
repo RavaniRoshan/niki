@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use niki_agent::RunOutcome;
-use niki_goal::{DecisionLog, FAILURE_LIMIT, GoalSpec, Next, TurnKind, TurnResult, parse_unmet};
+use niki_goal::{
+    DecisionLog, EvidenceState, FAILURE_LIMIT, GoalProgress, GoalSpec, Next, StopReason, TurnKind,
+    TurnResult, parse_unmet,
+};
 use niki_provider::StopKind;
 use niki_session::SessionId;
 use niki_session::goals::{GoalRecord, GoalState};
@@ -487,8 +490,18 @@ pub enum GoalIdle {
 pub struct GoalCoordinator {
     session: Option<SessionId>,
     goal: Option<GoalRecord>,
-    failures: u32,
+    progress: GoalProgress,
     unmet: Vec<String>,
+    /// The last persistence or identity error, visible instead of dropped.
+    last_error: Option<String>,
+    /// Set when a write failed: dispatch stays blocked until a new goal
+    /// replaces this one, so a goal never continues with unpresisted state.
+    persistence_fault: bool,
+    /// A running goal recovered from an earlier process, waiting for the
+    /// person; it is never resumed automatically.
+    recovered: Option<GoalRecord>,
+    /// Counter for in-memory only goals (no session store attached).
+    next_local_id: u32,
 }
 
 impl GoalCoordinator {
@@ -498,15 +511,16 @@ impl GoalCoordinator {
         Self::default()
     }
 
-    /// Start (or replace) the goal from a `/goal <outcome>` argument.
+    /// Start a new goal from a `/goal <outcome>` argument.
     ///
-    /// The outcome text carries the criteria lines (`C1: …`); the store
-    /// closes any previous goal, and the revision starts at 1.
+    /// The outcome text carries the criteria lines (`C1: …`). Each goal gets
+    /// its own id from the store and starts at revision 1; the previous
+    /// goal's state and events stay under its own id.
     ///
     /// # Errors
     ///
     /// Returns the store error when the record cannot be written; the goal
-    /// then exists in memory only and this session's view says so.
+    /// is not set in memory on failure.
     pub fn start(
         &mut self,
         store: Option<&niki_session::SessionStore>,
@@ -514,36 +528,106 @@ impl GoalCoordinator {
         outcome: &str,
     ) -> Result<Option<(String, GoalSpec)>, niki_session::SessionError> {
         let spec = GoalSpec::parse(outcome);
-        let (Some(store), Some(session)) = (store, session) else {
-            // Not persisted: the run works, but a restart loses the goal.
-            self.goal = Some(GoalRecord {
-                goal_id: "g1".to_owned(),
-                rev: 1,
-                state: GoalState::Running,
-                spec: spec.clone(),
-            });
-            self.failures = 0;
-            self.unmet = spec.criteria.iter().map(|c| c.id.clone()).collect();
-            return Ok(Some(("g1".to_owned(), spec)));
+        self.last_error = None;
+        self.persistence_fault = false;
+        let (goal_id, record) = match (store, session) {
+            (Some(store), Some(session)) => {
+                let (goal_id, record) = store.begin_goal(session, &spec)?;
+                self.session = Some(session.clone());
+                (goal_id, record)
+            }
+            _ => {
+                self.next_local_id = self.next_local_id.saturating_add(1).max(1);
+                let goal_id = format!("g{}", self.next_local_id);
+                let record = GoalRecord {
+                    goal_id: goal_id.clone(),
+                    rev: 1,
+                    state: GoalState::Running,
+                    spec: spec.clone(),
+                    legacy: false,
+                };
+                (goal_id, record)
+            }
         };
-        store.put_goal(session, "g1", 1, GoalState::Running, &spec)?;
-        let _ = store.append_goal_event(
-            session,
-            "g1",
-            1,
-            "goal.start",
-            &serde_json::json!({ "outcome": spec.outcome }).to_string(),
-        );
-        self.session = Some(session.clone());
+        self.goal = Some(record);
+        self.progress = GoalProgress::new();
+        self.unmet = spec.criteria.iter().map(|c| c.id.clone()).collect();
+        Ok(Some((goal_id, spec)))
+    }
+
+    /// Start a new revision of the active goal with an edited spec.
+    ///
+    /// The revision increments and the change is written with its event in
+    /// one transaction; the goal id stays the same so evidence can cite it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store error when the revision cannot be written.
+    pub fn revise(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        outcome: &str,
+    ) -> Result<Option<(String, GoalSpec)>, niki_session::SessionError> {
+        let Some(record) = self.goal.clone() else {
+            return Ok(None);
+        };
+        if self.persistence_fault {
+            return Ok(None);
+        }
+        let spec = GoalSpec::parse(outcome);
+        let rev = record.rev + 1;
+        if let (Some(store), Some(session)) = (store, &self.session) {
+            let payload = serde_json::json!({
+                "outcome": spec.outcome,
+                "criteria": spec.criteria.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            })
+            .to_string();
+            if let Err(error) = store.revise_goal(session, &record.goal_id, rev, &spec, &payload) {
+                self.record_fault(&error);
+                return Err(error);
+            }
+        }
+        let goal_id = record.goal_id.clone();
         self.goal = Some(GoalRecord {
-            goal_id: "g1".to_owned(),
-            rev: 1,
+            goal_id: goal_id.clone(),
+            rev,
             state: GoalState::Running,
             spec: spec.clone(),
+            legacy: record.legacy,
         });
-        self.failures = 0;
         self.unmet = spec.criteria.iter().map(|c| c.id.clone()).collect();
-        Ok(Some(("g1".to_owned(), spec)))
+        Ok(Some((goal_id, spec)))
+    }
+
+    /// Load a goal left running by an earlier process, closing its stored row
+    /// and returning it for a person's explicit decision.
+    ///
+    /// The recovered goal is never dispatched automatically; a stale running
+    /// row must not restart unattended paid work.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store error when the recovery write fails.
+    pub fn recover(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        session: Option<&SessionId>,
+    ) -> Result<Option<GoalRecord>, niki_session::SessionError> {
+        let (Some(store), Some(session)) = (store, session) else {
+            return Ok(None);
+        };
+        let recovered = store.recover_running_goal(session)?;
+        if recovered.is_some() {
+            self.recovered = recovered.clone();
+            self.session = Some(session.clone());
+        }
+        Ok(recovered)
+    }
+
+    /// The goal recovered from an earlier process, when one is waiting.
+    #[must_use]
+    pub fn recovered(&self) -> Option<&GoalRecord> {
+        self.recovered.as_ref()
     }
 
     /// The running goal's record, when one exists.
@@ -564,6 +648,18 @@ impl GoalCoordinator {
         self.goal.is_some()
     }
 
+    /// The last error from a persistence or identity check.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Whether a failed write has blocked further dispatch.
+    #[must_use]
+    pub fn persistence_fault(&self) -> bool {
+        self.persistence_fault
+    }
+
     /// The first-turn prompt: the goal, its boundaries and the contract.
     ///
     /// The same text a continuation carries, minus the unmet list (the first
@@ -571,6 +667,26 @@ impl GoalCoordinator {
     #[must_use]
     pub fn opening_prompt(spec: &GoalSpec) -> String {
         first_prompt(spec)
+    }
+
+    /// The continuation prompt for the current goal state, when one waits.
+    pub fn resume_command(&self) -> Option<Command> {
+        if self.persistence_fault {
+            return None;
+        }
+        let record = self.goal.as_ref()?;
+        if self.unmet.is_empty() {
+            return None;
+        }
+        Some(Command::Submit(niki_goal::continuation_prompt(
+            &record.spec,
+            &self.unmet,
+        )))
+    }
+
+    /// Reset the spent budget after an explicit user extension.
+    pub fn extend_budget(&mut self) {
+        self.progress.extend();
     }
 
     /// Apply one finished turn and return the next command to dispatch.
@@ -583,7 +699,58 @@ impl GoalCoordinator {
         store: Option<&niki_session::SessionStore>,
         outcome: &Result<RunOutcome, String>,
     ) -> Option<Command> {
-        let record = self.goal.as_ref()?;
+        self.on_turn_finished_with_evidence(store, outcome, EvidenceState::Reported)
+    }
+
+    /// Apply one finished turn carrying a checker result.
+    pub fn on_turn_finished_with_evidence(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        outcome: &Result<RunOutcome, String>,
+        evidence: EvidenceState,
+    ) -> Option<Command> {
+        self.finish_turn(store, outcome, evidence, None)
+    }
+
+    /// Apply a reply tagged with the goal id and revision it belongs to.
+    ///
+    /// A reply for another goal or an older revision is ignored: it neither
+    /// closes nor advances the active goal.
+    pub fn on_turn_finished_tagged(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        outcome: &Result<RunOutcome, String>,
+        goal_id: &str,
+        rev: u32,
+    ) -> Option<Command> {
+        self.finish_turn(
+            store,
+            outcome,
+            EvidenceState::Reported,
+            Some((goal_id, rev)),
+        )
+    }
+
+    fn finish_turn(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        outcome: &Result<RunOutcome, String>,
+        evidence: EvidenceState,
+        tag: Option<(&str, u32)>,
+    ) -> Option<Command> {
+        if self.persistence_fault {
+            return None;
+        }
+        let record = self.goal.clone()?;
+        if let Some((goal_id, rev)) = tag
+            && (goal_id != record.goal_id || rev != record.rev)
+        {
+            self.last_error = Some(format!(
+                "stale reply for goal {goal_id} rev {rev} ignored; current is {} rev {}",
+                record.goal_id, record.rev
+            ));
+            return None;
+        }
         let kind = match outcome {
             Ok(ran) => TurnKind::from(StopKind::from(&ran.stop)),
             Err(_) => TurnKind::Failed,
@@ -595,23 +762,19 @@ impl GoalCoordinator {
             .unwrap_or_default();
         let known = record.spec.criteria.clone();
         let reported = parse_unmet(&last_text, &known);
-        let failures = match kind {
-            TurnKind::Failed => self.failures + 1,
-            _ => 0,
-        };
-        self.failures = failures;
-        let turn = TurnResult::new(kind, &reported);
+        let turn = TurnResult::new(kind, &reported).with_evidence(evidence);
         let goal_id = record.goal_id.clone();
         let rev = record.rev;
-        match niki_goal::decide(&record.spec, failures, turn) {
+        let decision = niki_goal::decide_with_progress(&record.spec, &mut self.progress, turn);
+        match decision {
             Next::Continue { prompt } => {
-                self.unmet = if reported.is_empty() {
-                    Vec::new()
+                let effective = if evidence == EvidenceState::Failed && reported.is_empty() {
+                    record.spec.criteria.iter().map(|c| c.id.clone()).collect()
                 } else {
                     reported
                 };
-                if let (Some(store), Some(session)) = (store, &self.session) {
-                    let _ = store.append_goal_event(
+                if let (Some(store), Some(session)) = (store, &self.session)
+                    && let Err(error) = store.append_goal_event(
                         session,
                         &goal_id,
                         rev,
@@ -623,54 +786,79 @@ impl GoalCoordinator {
                                 TurnKind::Cancelled => "cancelled".to_owned(),
                                 TurnKind::Failed => "failed".to_owned(),
                             },
-                            "unmet": self.unmet,
+                            "unmet": effective,
                         })
                         .to_string(),
-                    );
+                    )
+                {
+                    self.record_fault(&error);
+                    return None;
                 }
+                self.unmet = effective;
                 Some(Command::Submit(prompt))
             }
             Next::Stop(reason) => {
-                self.unmet.clear();
-                self.goal = None;
-                if let (Some(store), Some(session)) = (store, &self.session) {
-                    let _ = store.append_goal_event(
-                        session,
-                        &goal_id,
-                        rev,
-                        "goal.close",
-                        &serde_json::json!({ "reason": reason.to_string() }).to_string(),
-                    );
-                    let _ = store.close_goal(session, &goal_id);
-                }
+                self.close_goal(
+                    store,
+                    &goal_id,
+                    rev,
+                    &format!("{reason}"),
+                    reason == StopReason::Cancelled,
+                );
                 None
             }
         }
     }
 
+    /// Persist a close and clear memory, keeping the goal visible on a fault.
+    fn close_goal(
+        &mut self,
+        store: Option<&niki_session::SessionStore>,
+        goal_id: &str,
+        rev: u32,
+        reason: &str,
+        cancelled: bool,
+    ) -> bool {
+        if let (Some(store), Some(session)) = (store, &self.session) {
+            let payload = serde_json::json!({
+                "reason": reason,
+                "cancelled": cancelled,
+            })
+            .to_string();
+            if let Err(error) = store.close_goal_with_event(session, goal_id, rev, &payload) {
+                self.record_fault(&error);
+                return false;
+            }
+        }
+        self.unmet.clear();
+        self.goal = None;
+        self.progress = GoalProgress::new();
+        true
+    }
+
+    fn record_fault(&mut self, error: &niki_session::SessionError) {
+        self.last_error = Some(format!("{error}"));
+        self.persistence_fault = true;
+    }
+
     /// Stop the goal by user instruction; the record closes with the reason.
     pub fn stop(&mut self, store: Option<&niki_session::SessionStore>) {
-        let Some(record) = self.goal.take() else {
+        let Some(record) = self.goal.clone() else {
             return;
         };
-        self.unmet.clear();
-        self.failures = 0;
-        if let (Some(store), Some(session)) = (store, &self.session) {
-            let _ = store.append_goal_event(
-                session,
-                &record.goal_id,
-                record.rev,
-                "goal.close",
-                &serde_json::json!({ "reason": "stopped by the person" }).to_string(),
-            );
-            let _ = store.close_goal(session, &record.goal_id);
-        }
+        self.close_goal(
+            store,
+            &record.goal_id,
+            record.rev,
+            "stopped by the person",
+            true,
+        );
     }
 
     /// Whether the coordinator should leave a turn's failures alone.
     #[must_use]
     pub fn failure_budget_exhausted(&self) -> bool {
-        self.failures >= FAILURE_LIMIT
+        self.progress.failures >= FAILURE_LIMIT
     }
 
     /// The session id the coordinator persists under, when known.

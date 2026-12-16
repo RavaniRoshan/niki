@@ -1212,6 +1212,7 @@ dependencies = [
  "niki-update",
  "niki-workspace",
  "ratatui",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",

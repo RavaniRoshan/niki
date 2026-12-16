@@ -33,6 +33,9 @@ pub struct GoalRecord {
     pub spec: GoalSpec,
     /// Whether the goal is being worked on or has closed.
     pub state: GoalState,
+    /// Whether this row came from a database written before goals had
+    /// distinct ids, so its mixed history is uncertain.
+    pub legacy: bool,
 }
 
 /// One entry in a goal's event log.
@@ -94,6 +97,191 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Start a new goal with the next free id, atomically with its start
+    /// event and closing any previous running goal.
+    ///
+    /// The id is derived from the largest existing `g<N>` in the session, so
+    /// a second goal never overwrites the first one's state or mixes its
+    /// events. The record, the old goal's close and the start event commit in
+    /// one transaction: a failure leaves neither half written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, [`SessionError::Sqlite`] on a failed write, and
+    /// [`SessionError::GoalSpec`] when the spec cannot be serialized.
+    pub fn begin_goal(
+        &self,
+        session: &SessionId,
+        spec: &GoalSpec,
+    ) -> Result<(String, GoalRecord), SessionError> {
+        self.ensure_session(session)?;
+        let text = serde_json::to_string(spec).map_err(|error| {
+            SessionError::Sqlite(rusqlite::Error::ToSqlConversionFailure(error.into()))
+        })?;
+        let now = super::now()?;
+        let tx = self.connection.unchecked_transaction()?;
+        let next = {
+            let mut statement = tx.prepare("SELECT goal_id FROM goals WHERE session_id = ?1")?;
+            let ids = statement
+                .query_map(params![session.as_str()], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            ids.iter()
+                .filter_map(|id| id.strip_prefix('g').and_then(|n| n.parse::<u32>().ok()))
+                .max()
+                .unwrap_or(0)
+                + 1
+        };
+        let goal_id = format!("g{next}");
+        let rev = 1;
+        tx.execute(
+            "UPDATE goals SET state = 'closed', updated_at = ?2
+             WHERE session_id = ?1 AND state = 'running' AND goal_id != ?3",
+            params![session.as_str(), now, goal_id],
+        )?;
+        tx.execute(
+            "INSERT INTO goals (session_id, goal_id, rev, state, spec, updated_at, legacy)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0)",
+            params![session.as_str(), goal_id, rev, text, now],
+        )?;
+        let payload = serde_json::json!({ "outcome": spec.outcome }).to_string();
+        let (seq, event_id) = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1,
+                    'e' || (COALESCE(MAX(seq), 0) + 1)
+             FROM goal_events WHERE session_id = ?1 AND goal_id = ?2",
+            params![session.as_str(), goal_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        tx.execute(
+            "INSERT INTO goal_events
+                (session_id, goal_id, seq, event_id, rev, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'goal.start', ?6, ?7)",
+            params![session.as_str(), goal_id, seq, event_id, rev, payload, now],
+        )?;
+        tx.commit()?;
+        let record = GoalRecord {
+            goal_id: goal_id.clone(),
+            rev,
+            spec: spec.clone(),
+            state: GoalState::Running,
+            legacy: false,
+        };
+        Ok((goal_id, record))
+    }
+
+    /// Update a goal's revision and spec, recording the event in the same
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] on a failed write.
+    pub fn revise_goal(
+        &self,
+        session: &SessionId,
+        goal_id: &str,
+        rev: u32,
+        spec: &GoalSpec,
+        payload: &str,
+    ) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        let text = serde_json::to_string(spec).map_err(|error| {
+            SessionError::Sqlite(rusqlite::Error::ToSqlConversionFailure(error.into()))
+        })?;
+        let now = super::now()?;
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE goals SET rev = ?3, spec = ?4, updated_at = ?5
+             WHERE session_id = ?1 AND goal_id = ?2",
+            params![session.as_str(), goal_id, rev, text, now],
+        )?;
+        if changed == 0 {
+            return Err(SessionError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+        }
+        let (seq, event_id) = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1,
+                    'e' || (COALESCE(MAX(seq), 0) + 1)
+             FROM goal_events WHERE session_id = ?1 AND goal_id = ?2",
+            params![session.as_str(), goal_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        tx.execute(
+            "INSERT INTO goal_events
+                (session_id, goal_id, seq, event_id, rev, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'goal.revise', ?6, ?7)",
+            params![session.as_str(), goal_id, seq, event_id, rev, payload, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Close a goal and append its closing event in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create and [`SessionError::Sqlite`] on a failed write.
+    pub fn close_goal_with_event(
+        &self,
+        session: &SessionId,
+        goal_id: &str,
+        rev: u32,
+        payload: &str,
+    ) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        let now = super::now()?;
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE goals SET state = 'closed', updated_at = ?3
+             WHERE session_id = ?1 AND goal_id = ?2",
+            params![session.as_str(), goal_id, now],
+        )?;
+        let (seq, event_id) = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1,
+                    'e' || (COALESCE(MAX(seq), 0) + 1)
+             FROM goal_events WHERE session_id = ?1 AND goal_id = ?2",
+            params![session.as_str(), goal_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        tx.execute(
+            "INSERT INTO goal_events
+                (session_id, goal_id, seq, event_id, rev, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'goal.close', ?6, ?7)",
+            params![session.as_str(), goal_id, seq, event_id, rev, payload, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Close a running goal left by an earlier process, returning it as
+    /// recovered work that needs an explicit decision before any new call.
+    ///
+    /// A stale running row must never silently restart unattended paid work.
+    /// The caller shows the returned goal and starts it again only on a
+    /// person's explicit command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] on a failed write or unreadable spec.
+    pub fn recover_running_goal(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<GoalRecord>, SessionError> {
+        let Some(record) = self.active_goal(session)? else {
+            return Ok(None);
+        };
+        self.close_goal_with_event(
+            session,
+            &record.goal_id,
+            record.rev,
+            &serde_json::json!({
+                "reason": "interrupted; waiting for the person",
+                "uncertain": true,
+            })
+            .to_string(),
+        )?;
+        Ok(Some(record))
+    }
+
     /// The session's active (running) goal, or `None`.
     ///
     /// # Errors
@@ -104,7 +292,7 @@ impl SessionStore {
         let row = self
             .connection
             .query_row(
-                "SELECT goal_id, rev, state, spec FROM goals
+                "SELECT goal_id, rev, state, spec, legacy FROM goals
                  WHERE session_id = ?1 AND state = 'running'
                  ORDER BY updated_at DESC LIMIT 1",
                 params![session.as_str()],
@@ -114,11 +302,12 @@ impl SessionStore {
                         row.get::<_, u32>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)? != 0,
                     ))
                 },
             )
             .optional()?;
-        row.map(|(goal_id, rev, state, text)| {
+        row.map(|(goal_id, rev, state, text, legacy)| {
             let spec: GoalSpec = serde_json::from_str(&text)
                 .map_err(|error| SessionError::GoalSpec(format!("{error}")))?;
             Ok(GoalRecord {
@@ -126,6 +315,7 @@ impl SessionStore {
                 rev,
                 state: state_from(&state),
                 spec,
+                legacy,
             })
         })
         .transpose()

@@ -673,6 +673,8 @@ pub struct App {
     usage: CommandUsage,
     /// Prompts typed while a turn was running, oldest first.
     queued: VecDeque<String>,
+    /// Whether the turn now running was started by the goal coordinator.
+    goal_turn: bool,
     /// The session's goal coordinator: one active goal, continuation after
     /// every finished turn. Absent activity means no goal and no hooks.
     goal: crate::duo::GoalCoordinator,
@@ -923,6 +925,7 @@ impl App {
             history: History::default(),
             usage: CommandUsage::default(),
             queued: VecDeque::new(),
+            goal_turn: false,
             goal: crate::duo::GoalCoordinator::new(),
             duo_terminal: crate::duo::DuoTerminal::new(),
             planner: crate::duo::PlannerLane::new(None),
@@ -3384,6 +3387,7 @@ impl App {
         self.transcript.end_stream();
         let elapsed = self.turn_clock.take().map(|at| at.elapsed());
         let ran = self.turn_start.is_some();
+        let cancelled = matches!(&result, Ok(outcome) if is_cancelled(&outcome.stop));
         let closing = match &result {
             Ok(outcome) if is_cancelled(&outcome.stop) => {
                 self.status.turn = TurnState::Cancelled;
@@ -3413,22 +3417,51 @@ impl App {
             self.finish_journal(&result);
         }
         self.persist_turn();
-        // A queued prompt starts itself only after a turn that finished on its
-        // own terms; a limited, stopped or failed turn leaves it for the
-        // person to send. A goal's continuation rides the same rule: the
-        // coordinator decides after the queued prompt has had its turn.
-        if self.status.turn == TurnState::Idle {
-            if let Some(prompt) = self.queued.pop_front() {
-                return Some(self.begin_turn(prompt, Vec::new()));
+        let goal_turn = std::mem::take(&mut self.goal_turn);
+        // Every outcome settles the goal exactly once: interruption, a limit
+        // or a provider failure must reach the coordinator instead of leaving
+        // the stored row running. A queued stop wins over autonomous work.
+        let mut goal_command = if goal_turn && self.goal.active() {
+            self.goal.on_turn_finished(self.sessions.as_ref(), &result)
+        } else {
+            None
+        };
+        if cancelled {
+            self.queued.clear();
+            if !goal_turn && self.goal.active() {
+                self.goal.stop(self.sessions.as_ref());
             }
-            if self.goal.active() {
-                let command = self.goal.on_turn_finished(self.sessions.as_ref(), &result);
-                if let Some(Command::Submit(prompt)) = command {
-                    return Some(self.begin_turn(prompt, Vec::new()));
-                }
-            }
+            goal_command = None;
+        }
+        if cancelled {
+            return None;
+        }
+        if self.status.turn == TurnState::Idle
+            && let Some(prompt) = self.queued.pop_front()
+        {
+            return Some(self.begin_turn(prompt, Vec::new()));
+        }
+        if let Some(Command::Submit(prompt)) = goal_command.take() {
+            return Some(self.begin_goal_turn(prompt));
+        }
+        // An unrelated follow-up turn must not satisfy or close the goal;
+        // once it ends, the goal's own continuation resumes from its state.
+        if !goal_turn
+            && self.status.turn == TurnState::Idle
+            && self.queued.is_empty()
+            && self.goal.active()
+            && let Some(Command::Submit(prompt)) = self.goal.resume_command()
+        {
+            return Some(self.begin_goal_turn(prompt));
         }
         None
+    }
+
+    /// Begin a turn the goal coordinator drives.
+    fn begin_goal_turn(&mut self, text: String) -> Command {
+        let command = self.begin_turn(text, Vec::new());
+        self.goal_turn = true;
+        command
     }
 
     /// The words that close a turn, from what the run reported.
@@ -3627,14 +3660,10 @@ impl App {
             return None;
         }
         if target == crate::duo::ComposeTarget::Planner {
-            self.history.record(&text);
-            self.transcript.push_user(format!("@planner {text}"));
-            self.scroll.reset();
             self.transcript.push_notice(
-                "the planner lane is not running yet; start it with /duo <outcome> to \
-                 deliver this message",
+                "the planner lane is not running yet; the draft is kept so you can \
+                 send it another way",
             );
-            self.composer.clear();
             return None;
         }
         if self.status.turn.is_busy() {
@@ -3707,12 +3736,30 @@ impl App {
     }
 
     /// Hand the draft to the running turn, without starting another one.
+    ///
+    /// A leading `@planner` is addressed before routing: this build has no
+    /// live planner worker, so the draft stays in the composer and nothing
+    /// is steered into the coder. `@coder` is stripped so the marker never
+    /// reaches the model as text.
     fn steer(&mut self) -> Option<Command> {
         self.expand_pastes();
         if self.clean_draft() {
             return None;
         }
-        let text = self.composer.text().trim().to_owned();
+        let raw = self.composer.text().trim().to_owned();
+        if raw.is_empty() {
+            return None;
+        }
+        let (prefix, rest) = crate::duo::ComposeTarget::parse_prefix(&raw);
+        let target = prefix.unwrap_or(self.duo_terminal.target);
+        if target == crate::duo::ComposeTarget::Planner {
+            self.transcript.push_notice(
+                "the planner lane is not running yet; the draft is kept and nothing \
+                 was sent to the coder",
+            );
+            return None;
+        }
+        let text = rest.trim().to_owned();
         if text.is_empty() {
             return None;
         }

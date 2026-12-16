@@ -35,4 +35,5 @@ sha2 = "0.10"
 tokio.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile.workspace = true

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS goals (
     state TEXT NOT NULL,
     spec TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
+    legacy INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, goal_id)
 );
 CREATE TABLE IF NOT EXISTS goal_events (
@@ -462,6 +463,7 @@ impl SessionStore {
         add_missing_title(&connection)?;
         add_missing_archived(&connection)?;
         add_missing_images(&connection)?;
+        add_missing_goal_legacy(&connection)?;
         let path = (path.as_os_str() != ":memory:").then(|| path.to_path_buf());
         Ok(Self { connection, path })
     }
@@ -1708,6 +1710,29 @@ fn add_missing_images(connection: &Connection) -> Result<(), SessionError> {
     )?;
     if !present {
         connection.execute("ALTER TABLE messages ADD COLUMN images TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// Mark goals in an older database as legacy history of uncertain mixing.
+///
+/// Earlier builds reused the id `g1` for every goal in a session, so a
+/// database written before this column existed may hold events from two
+/// goals under one id. The migration keeps the rows and flags them, so a
+/// reader can show them as uncertain instead of trusting the mixture.
+fn add_missing_goal_legacy(connection: &Connection) -> Result<(), SessionError> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM pragma_table_info('goals') WHERE name = 'legacy'
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        connection.execute(
+            "ALTER TABLE goals ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
     }
     Ok(())
 }

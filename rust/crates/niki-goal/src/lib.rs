@@ -128,8 +128,12 @@ pub enum StopReason {
     Failed,
     /// The goal's criteria can name no proof; the person closes it.
     NoCriteria,
-    /// The turn ended mid-work; the loop may pick the work back up.
+    /// The turn ended mid-work and its single retry did not finish it.
     TurnIncomplete,
+    /// Consecutive turns failed to reduce the open criteria or add proof.
+    Stalled,
+    /// A configured turn ceiling was reached before the criteria closed.
+    LimitReached,
 }
 
 impl fmt::Display for StopReason {
@@ -140,6 +144,8 @@ impl fmt::Display for StopReason {
             Self::Failed => write!(formatter, "the turn failed"),
             Self::NoCriteria => write!(formatter, "no criterion names a finish line"),
             Self::TurnIncomplete => write!(formatter, "the turn ended early"),
+            Self::Stalled => write!(formatter, "no criterion closed or gained new evidence"),
+            Self::LimitReached => write!(formatter, "the goal reached its turn ceiling"),
         }
     }
 }
@@ -163,6 +169,72 @@ pub enum Next {
 /// the budget; a successful turn resets the count.
 pub const FAILURE_LIMIT: u32 = 2;
 
+/// How many consecutive incomplete turns get a retry before the line stops.
+///
+/// One retry after a step or output limit; a second incomplete turn in a row
+/// stops with the partial work preserved.
+pub const INCOMPLETE_LIMIT: u32 = 1;
+
+/// How many consecutive turns may fail to reduce the unmet list or add fresh
+/// evidence before the goal stops.
+pub const NO_PROGRESS_LIMIT: u32 = 2;
+
+/// How many turns a goal may spend in total before it stops unclosed.
+pub const TURN_LIMIT: u32 = 12;
+
+/// What independent proof a finished turn carries for its report.
+///
+/// A model report alone is a claim. A failed checker or stale evidence
+/// overrides a claim of success; only fresh verification can close a
+/// machine-checked criterion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EvidenceState {
+    /// The turn supplied only the model's final report.
+    #[default]
+    Reported,
+    /// A fresh checker ran against the current inputs and passed.
+    Verified,
+    /// A checker failed, or its evidence is stale for the current inputs.
+    Failed,
+}
+
+/// The loop state carried between turns of one goal beyond the spec.
+///
+/// `decide` stays pure; the host keeps one of these per goal and passes it
+/// into [`decide_with_progress`]. The counters implement the plan's finite
+/// brakes: two consecutive failures, one incomplete retry, two consecutive
+/// no-progress turns and twelve turns overall.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoalProgress {
+    /// Consecutive failed turns.
+    pub failures: u32,
+    /// Consecutive incomplete turns.
+    pub incomplete: u32,
+    /// Consecutive finished turns without reduced work or fresh evidence.
+    pub no_progress: u32,
+    /// Turns decided so far for this goal.
+    pub turns: u32,
+    /// The effective unmet list from the previous turn, when there was one.
+    pub last_unmet: Option<Vec<String>>,
+}
+
+impl GoalProgress {
+    /// Fresh progress counters for a newly started goal.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start a new budget record after an explicit user extension.
+    pub fn extend(&mut self) {
+        self.failures = 0;
+        self.incomplete = 0;
+        self.no_progress = 0;
+        self.turns = 0;
+        self.last_unmet = None;
+    }
+}
+
 /// Map one finished turn onto the goal's next move.
 ///
 /// The inputs are the goal, how many turns in a row have failed, and the
@@ -177,36 +249,114 @@ pub const FAILURE_LIMIT: u32 = 2;
 /// context is compacted by the ordinary path.
 #[must_use]
 pub fn decide(spec: &GoalSpec, failures: u32, turn: TurnResult<'_>) -> Next {
+    let mut progress = GoalProgress {
+        failures,
+        ..GoalProgress::default()
+    };
+    decide_with_progress(spec, &mut progress, turn)
+}
+
+/// Map one finished turn onto the goal's next move, carrying loop state.
+///
+/// This is the stateful form of [`decide`]: the host keeps [`GoalProgress`]
+/// for the life of the goal so repeated unfinished answers, incomplete
+/// turns and the overall turn ceiling can stop the line even when the
+/// provider is healthy.
+#[must_use]
+pub fn decide_with_progress(
+    spec: &GoalSpec,
+    progress: &mut GoalProgress,
+    turn: TurnResult<'_>,
+) -> Next {
+    progress.turns += 1;
+    if turn.evidence == EvidenceState::Failed {
+        // A failed or stale checker overrides a self-reported finish; the
+        // reported open list stays, or every criterion remains open when the
+        // report claimed success.
+    }
     match turn.kind {
         TurnKind::Cancelled => return Next::Stop(StopReason::Cancelled),
-        TurnKind::Failed if failures >= FAILURE_LIMIT => {
-            return Next::Stop(StopReason::Failed);
-        }
         TurnKind::Failed => {
+            progress.incomplete = 0;
+            progress.failures += 1;
+            if progress.failures >= FAILURE_LIMIT {
+                return Next::Stop(StopReason::Failed);
+            }
+            if progress.turns >= TURN_LIMIT {
+                return Next::Stop(StopReason::LimitReached);
+            }
             return Next::Continue {
                 prompt: continuation_prompt(spec, turn.unmet),
             };
         }
-        // A step or output limit ended the turn mid-work. One retry is the
-        // whole budget here: the goal's own failure counter already governs
-        // hard failures, and an incomplete turn is its own brake — the next
-        // turn resumes from the same history.
         TurnKind::Incomplete => {
+            progress.failures = 0;
+            progress.incomplete += 1;
+            if progress.incomplete > INCOMPLETE_LIMIT {
+                return Next::Stop(StopReason::TurnIncomplete);
+            }
+            if progress.turns >= TURN_LIMIT {
+                return Next::Stop(StopReason::LimitReached);
+            }
             return Next::Continue {
                 prompt: continuation_prompt(spec, turn.unmet),
             };
         }
-        TurnKind::Finished => {}
+        TurnKind::Finished => {
+            progress.failures = 0;
+            progress.incomplete = 0;
+        }
     }
     if spec.criteria.is_empty() {
         return Next::Stop(StopReason::NoCriteria);
     }
-    if turn.unmet.is_empty() {
+    let mut effective = normalize_unmet(spec, turn.unmet);
+    if turn.evidence == EvidenceState::Failed && effective.is_empty() {
+        effective = all_ids(spec);
+    }
+    if effective.is_empty() {
+        progress.no_progress = 0;
+        progress.last_unmet = Some(effective);
         return Next::Stop(StopReason::Complete);
     }
-    Next::Continue {
-        prompt: continuation_prompt(spec, turn.unmet),
+    let previous = progress.last_unmet.replace(effective.clone());
+    let reduced = previous
+        .as_ref()
+        .is_some_and(|prev| effective.len() < prev.len());
+    let fresh = turn.evidence == EvidenceState::Verified;
+    if reduced || fresh {
+        progress.no_progress = 0;
+    } else {
+        progress.no_progress += 1;
     }
+    if progress.no_progress >= NO_PROGRESS_LIMIT {
+        return Next::Stop(StopReason::Stalled);
+    }
+    if progress.turns >= TURN_LIMIT {
+        return Next::Stop(StopReason::LimitReached);
+    }
+    Next::Continue {
+        prompt: continuation_prompt(spec, &effective),
+    }
+}
+
+/// Keep only a complete, unique, known ID list; anything else leaves every
+/// criterion open.
+fn normalize_unmet(spec: &GoalSpec, unmet: &[String]) -> Vec<String> {
+    let mut seen = Vec::with_capacity(unmet.len());
+    for id in unmet {
+        if seen.iter().any(|existing| existing == id)
+            || !spec.criteria.iter().any(|criterion| criterion.id == *id)
+        {
+            return all_ids(spec);
+        }
+        seen.push(id.clone());
+    }
+    seen
+}
+
+fn all_ids(spec: &GoalSpec) -> Vec<String> {
+    spec.criteria.iter().map(|c| c.id.clone()).collect()
 }
 
 /// How the finished turn ended, in the classifier's vocabulary.
@@ -245,20 +395,34 @@ pub struct TurnResult<'a> {
     /// host parses that line, so a criterion counts as met only when the
     /// agent stopped naming it.
     pub unmet: &'a [String],
+    /// Independent proof attached to the turn: a report alone, fresh
+    /// passing verification, or a failed/stale check.
+    pub evidence: EvidenceState,
 }
 
 impl<'a> TurnResult<'a> {
     /// A result from the stop classification and the unmet list.
     #[must_use]
     pub fn new(kind: TurnKind, unmet: &'a [String]) -> Self {
-        Self { kind, unmet }
+        Self {
+            kind,
+            unmet,
+            evidence: EvidenceState::Reported,
+        }
+    }
+
+    /// Attach the checker result that qualifies the turn's report.
+    #[must_use]
+    pub fn with_evidence(mut self, evidence: EvidenceState) -> Self {
+        self.evidence = evidence;
+        self
     }
 }
 
 /// The continuation prompt: the remaining criteria and the reporting
 /// contract. Same shape as the first turn's, so a resumed agent behaves like
 /// a fresh one.
-fn continuation_prompt(spec: &GoalSpec, unmet: &[String]) -> String {
+pub fn continuation_prompt(spec: &GoalSpec, unmet: &[String]) -> String {
     let mut prompt = String::from(
         "Continue the goal. Work only toward it; do not repeat finished work.\n\n\
          Goal: ",
@@ -300,26 +464,75 @@ fn continuation_prompt(spec: &GoalSpec, unmet: &[String]) -> String {
 /// reading: the loop keeps working instead of stopping early.
 #[must_use]
 pub fn parse_unmet(text: &str, known: &[Criterion]) -> Vec<String> {
-    for line in text.lines().rev() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("unmet:") {
-            let rest = rest.trim();
-            if rest.eq_ignore_ascii_case("none") || rest.is_empty() {
-                return Vec::new();
+    let all_open = || {
+        known
+            .iter()
+            .map(|criterion| criterion.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    // The final non-empty line is the report. Anything after the marker, or
+    // a missing marker, is not a report and leaves every criterion open.
+    let Some(last) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return all_open();
+    };
+    if in_fenced_block(&lines, last) {
+        return all_open();
+    }
+    // Ambiguous repeated markers outside code fences are rejected rather
+    // than guessed between.
+    let markers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            !in_fenced_block(&lines, *index) && line.trim().starts_with("unmet:")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if markers.len() != 1 || markers[0] != last {
+        return all_open();
+    }
+    let trimmed = lines[last].trim();
+    let Some(rest) = trimmed.strip_prefix("unmet:") else {
+        return all_open();
+    };
+    let rest = rest.trim();
+    if rest.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    if rest.is_empty() {
+        return all_open();
+    }
+    let mut reported = Vec::new();
+    for raw in rest.split(',') {
+        let id = raw.trim();
+        if id.is_empty()
+            || reported.iter().any(|existing| existing == id)
+            || !known.iter().any(|criterion| criterion.id == id)
+        {
+            return all_open();
+        }
+        reported.push(id.to_owned());
+    }
+    reported
+}
+
+/// Whether a line sits inside a fenced code block opened earlier.
+fn in_fenced_block(lines: &[&str], index: usize) -> bool {
+    let mut fence: Option<&str> = None;
+    for line in &lines[..=index] {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
             }
-            return rest
-                .split(',')
-                .map(str::trim)
-                .filter(|id| {
-                    // A name the goal never issued is noise, not a criterion;
-                    // counting it unmet would loop on nothing.
-                    known.iter().any(|criterion| criterion.id == *id)
-                })
-                .map(str::to_owned)
-                .collect();
+        } else if trimmed.starts_with("```") {
+            fence = Some("```");
+        } else if trimmed.starts_with("~~~") {
+            fence = Some("~~~");
         }
     }
-    known.iter().map(|criterion| criterion.id.clone()).collect()
+    fence.is_some()
 }
 
 #[cfg(test)]
@@ -435,10 +648,101 @@ mod tests {
     }
 
     #[test]
-    fn unknown_ids_are_dropped() {
+    fn unknown_or_malformed_ids_leave_everything_open() {
         let known = spec().criteria;
-        let unmet = parse_unmet("unmet: C9, C1", &known);
-        assert_eq!(unmet, vec!["C1".to_owned()]);
+        assert_eq!(
+            parse_unmet("unmet: C9, C1", &known),
+            vec!["C1".to_owned(), "C2".to_owned()]
+        );
+        assert_eq!(
+            parse_unmet("unmet: C1, C1", &known),
+            vec!["C1".to_owned(), "C2".to_owned()]
+        );
+        assert_eq!(
+            parse_unmet("unmet:", &known),
+            vec!["C1".to_owned(), "C2".to_owned()]
+        );
+    }
+
+    #[test]
+    fn fenced_or_repeated_markers_are_not_reports() {
+        let known = spec().criteria;
+        let fenced = "example:\n```\nunmet: none\n```\nerror: write failed";
+        assert_eq!(
+            parse_unmet(fenced, &known),
+            vec!["C1".to_owned(), "C2".to_owned()]
+        );
+        let repeated = "unmet: none\nactually still open\nunmet: none";
+        assert_eq!(
+            parse_unmet(repeated, &known),
+            vec!["C1".to_owned(), "C2".to_owned()]
+        );
+    }
+
+    #[test]
+    fn failed_checker_overrides_self_reported_success() {
+        let unmet: Vec<String> = Vec::new();
+        let turn = TurnResult::new(TurnKind::Finished, &unmet).with_evidence(EvidenceState::Failed);
+        let next = decide(&spec(), 0, turn);
+        assert!(
+            matches!(next, Next::Continue { .. }),
+            "a failed checker must not close the goal: {next:?}"
+        );
+    }
+
+    #[test]
+    fn repeated_non_progress_stops_at_the_cap() {
+        let unmet = vec!["C1".to_owned()];
+        let mut progress = GoalProgress::new();
+        let mut stopped = false;
+        for _ in 0..6 {
+            let turn = TurnResult::new(TurnKind::Finished, &unmet);
+            if matches!(
+                decide_with_progress(&spec(), &mut progress, turn),
+                Next::Stop(_)
+            ) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(
+            stopped,
+            "no-progress cap must stop repeated identical reports"
+        );
+    }
+
+    #[test]
+    fn incomplete_retry_is_single() {
+        let unmet = vec!["C1".to_owned()];
+        let turn = || TurnResult::new(TurnKind::Incomplete, &unmet);
+        let mut progress = GoalProgress::new();
+        assert!(matches!(
+            decide_with_progress(&spec(), &mut progress, turn()),
+            Next::Continue { .. }
+        ));
+        assert_eq!(
+            decide_with_progress(&spec(), &mut progress, turn()),
+            Next::Stop(StopReason::TurnIncomplete)
+        );
+    }
+
+    #[test]
+    fn turn_ceiling_stops_unclosed_goals() {
+        let unmet = vec!["C1".to_owned()];
+        let mut progress = GoalProgress::new();
+        let mut stopped = false;
+        for _ in 0..20 {
+            let turn =
+                TurnResult::new(TurnKind::Finished, &unmet).with_evidence(EvidenceState::Verified);
+            if matches!(
+                decide_with_progress(&spec(), &mut progress, turn),
+                Next::Stop(_)
+            ) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "turn ceiling must stop an unclosed goal");
     }
 
     #[test]

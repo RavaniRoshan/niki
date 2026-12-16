@@ -394,7 +394,7 @@ impl App {
                 self.transcript
                     .push_notice(crate::duo::goal_notice(&spec, &goal_id));
                 let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
-                Some(self.begin_turn(prompt, Vec::new()))
+                Some(self.begin_goal_turn(prompt))
             }
             Ok(None) => None,
             Err(error) => {
@@ -484,9 +484,13 @@ impl App {
 
     /// `/duo` with no argument: both lanes' state.
     fn duo_status(&mut self) -> Option<Command> {
-        let planner = match self.planner.sleep_reason() {
-            Some(reason) => format!("planner: asleep ({})", reason.label()),
-            None => "planner: awake and investigating".to_owned(),
+        let planner = if self.planner.goal().is_none() {
+            "planner: unavailable (no active goal)".to_owned()
+        } else {
+            match self.planner.sleep_reason() {
+                Some(reason) => format!("planner: asleep ({})", reason.label()),
+                None => "planner: idle (live worker not running in this build)".to_owned(),
+            }
         };
         let goal = match self.goal.goal() {
             Some(record) => format!(
