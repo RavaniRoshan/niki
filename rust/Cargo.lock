@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "niki"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "anyhow",
  "crossterm 0.29.0",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "niki-acp"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-agent",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "niki-agent"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-exec",
@@ -991,14 +991,14 @@ dependencies = [
 
 [[package]]
 name = "niki-commands"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-policy",
 ]
 
 [[package]]
 name = "niki-config"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-exec",
  "serde",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "niki-engine-client"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-proto",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "niki-exec"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "libc",
  "tempfile",
@@ -1030,11 +1030,11 @@ dependencies = [
 
 [[package]]
 name = "niki-fuzzy"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 
 [[package]]
 name = "niki-goal"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-provider",
  "serde",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "niki-hooks"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-config",
  "niki-exec",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "niki-mcp"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-agent",
@@ -1074,14 +1074,14 @@ dependencies = [
 
 [[package]]
 name = "niki-policy"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "niki-preview"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-exec",
  "serde",
@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "niki-proto"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "niki-provider"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-config",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "niki-render"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-proto",
  "serde_json",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "niki-session"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-goal",
  "niki-provider",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "niki-skills"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "niki-config",
  "tempfile",
@@ -1144,11 +1144,11 @@ dependencies = [
 
 [[package]]
 name = "niki-smoke"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 
 [[package]]
 name = "niki-subagents"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "futures-util",
  "niki-agent",
@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "niki-tools"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "globset",
  "niki-exec",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "niki-tui"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "crossterm 0.29.0",
  "niki-proto",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "niki-tui-live"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "anyhow",
  "crossterm 0.29.0",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "niki-tui-modals"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "crossterm 0.29.0",
  "niki-agent",
@@ -1236,14 +1236,14 @@ dependencies = [
 
 [[package]]
 name = "niki-tui-themes"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "ratatui",
 ]
 
 [[package]]
 name = "niki-update"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "niki-workspace"
-version = "2.10.0"
+version = "2.11.0-beta.1"
 dependencies = [
  "globset",
  "regex",

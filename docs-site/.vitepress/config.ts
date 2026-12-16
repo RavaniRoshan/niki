@@ -74,6 +74,7 @@ export default defineConfig({
       { text: 'Getting started', link: '/getting-started/', activeMatch: '^/getting-started/' },
       { text: 'Providers', link: '/providers/', activeMatch: '^/providers/' },
       { text: 'Extensions', link: '/extensions/', activeMatch: '^/extensions/' },
+      { text: 'Niki Duo', link: '/duo', activeMatch: '^/duo' },
       { text: 'Security', link: '/security', activeMatch: '^/security' },
       { text: 'Troubleshooting', link: '/troubleshooting' },
       { text: 'Download', link: 'https://niki-site.vercel.app/download' },
@@ -92,6 +93,7 @@ export default defineConfig({
         items: [
           { text: 'Providers', link: '/providers/' },
           { text: 'Permissions', link: '/permissions' },
+          { text: 'Niki Duo (beta)', link: '/duo' },
           { text: 'Sessions', link: '/sessions' },
           { text: 'Page preview', link: '/preview' },
           { text: 'Headless and scripted runs', link: '/headless' },

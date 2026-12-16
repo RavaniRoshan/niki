@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, Download, Terminal } from 'lucide-react';
-import { BTN, CARD, CopyButton } from '../../../shared';
+import { BTN, CARD, CopyButton, isPrerelease } from '../../../shared';
 import { VERSION as FALLBACK_VERSION } from '../../../shared/version';
 import { PageShell } from '../../../widgets/page-shell';
 import { INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from '../../../entities/niki';
@@ -228,7 +228,7 @@ export function DownloadPage() {
 
         <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground">
           <span className="font-tech text-[11px] uppercase tracking-[0.16em] text-foreground">
-            Latest v{VERSION}
+            {isPrerelease(VERSION) ? 'Latest beta' : 'Latest'} v{VERSION}
           </span>
           <span aria-hidden="true">·</span>
           <span>{formatDate(RELEASED)}</span>
@@ -237,6 +237,15 @@ export function DownloadPage() {
             Release notes
           </a>
         </div>
+
+        {isPrerelease(VERSION) && (
+          <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-muted-foreground">
+            This is a pre-release, published as a GitHub pre-release. The newest stable release remains
+            v2.10.0; install without <code className="font-mono text-foreground">NIKI_VERSION</code> to stay
+            on it, or pin{' '}
+            <code className="font-mono text-foreground">NIKI_VERSION={VERSION}</code> to try this beta.
+          </p>
+        )}
 
         <div className="mt-8 grid gap-4 lg:grid-cols-[1.05fr_1fr]">
           <div className="min-w-0 border border-grid-strong bg-card/70 p-5">

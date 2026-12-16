@@ -8,7 +8,7 @@ See every change it makes, hunk by hunk, while it works.
 Point at a line and redirect it mid-turn. Undo a turn in one command.
 One native binary, eleven providers, sessions on your disk.
 
-[![Release](https://img.shields.io/badge/release-v2.10.0-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki-agent/releases)
+[![Release](https://img.shields.io/badge/release-v2.11.0--beta.1-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki-agent/releases)
 [![Rust](https://img.shields.io/badge/rust-2024-b7410e?style=flat-square)](rust/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-silver?style=flat-square)](LICENSE)
 
@@ -67,6 +67,34 @@ OLLAMA_CONTEXT_LENGTH=32768 ollama serve   # Ollama's default window is small
 niki --model ollama:qwen2.5-coder:7b
 ```
 
+## What's new in 2.11 beta
+
+- **Niki Duo (beta).** `/duo <outcome>` switches on the experimental planning
+  lane after a visible token warning. The planner role is read-only by
+  construction — evidence tools only — decisions are classified from routine to
+  authority with authorized defaults, and `@planner` / `@coder` address either
+  lane with its own draft. This beta ships the control surface and planning
+  model; the live second worker that runs planner turns is the next step.
+  `/duo` shows lane status, `/duo sleep` and `/duo wake` control the planner,
+  and `/duo stop` / `/duo solo` close the pair. See
+  [Niki Duo](https://niki-docs.vercel.app/duo).
+- **Goals that finish themselves.** `/goal <outcome>` accepts criteria lines
+  shaped `C1: what must be true`, and the session keeps working through them
+  until every criterion holds with evidence. A turn ends with an `unmet:` line;
+  two failed turns stop the loop; the goal survives a restart.
+- **Guarded Auto is the default.** Workspace edits, allow-listed commands and
+  simple classified local `cargo` checks run without asking; everything else
+  asks. Configured and project policy layers can only narrow the mode.
+- **A workspace you can see.** Resizable panes and an activity dock, inspector
+  tabs with split diffs and in-place search, concurrent sessions via `/side`,
+  clickable transcript paths, in-memory `recall`, `niki mcp` CLI management and
+  more.
+- **Optional decision models.** `[duo.decision]` configures an optional small,
+  stateless, tool-free model for bounded routine judgments, off by default. Its
+  validated router, cache and peer fallback are covered by tests, and the app
+  reads and validates the block today; the turn-loop call site arrives with the
+  second worker.
+
 ## Why this one
 
 A generic agent gives you a chat box and a lot of motion. Niki is built around
@@ -111,9 +139,8 @@ you pass `NIKI_SHELL=1`. To remove Niki, delete `~/.local/niki` and `~/.niki`.
 
 Every archive, its size, its checksum, and the one-line verification command are
 on the [download page](https://niki-site.vercel.app/download). The release
-workflow installs and starts all four archives and runs one headless turn from
-the Linux and macOS arm64 binaries; Windows and macOS Intel are started
-(`--version`) but have not run a full turn in CI. The
+workflow installs every archive and runs one headless turn from the installed
+binary on Linux, macOS (Apple silicon and Intel) and Windows. The
 [beta page](https://niki-docs.vercel.app/beta) tracks platform support.
 
 Requires a 64-bit Linux, macOS (Apple silicon or Intel), or Windows machine.
@@ -222,11 +249,13 @@ Setup details, gateway examples, and the full config key list are in
 
 Niki is usable today and still moving. Beta builds ship as GitHub
 pre-releases: they pass the same Rust test gate as a stable release but may
-change behaviour between builds. Pin one by its version (no leading `v`):
+change behaviour between builds. **2.11.0-beta.1** carries Niki Duo, `/goal`,
+guarded Auto and the workspace review upgrades; the newest stable release
+remains 2.10.0. Pin a beta by its version (no leading `v`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.10.0 bash
+  | NIKI_VERSION=2.11.0-beta.1 bash
 ```
 
 Known gaps, the support matrix, and how to report a problem are on the
@@ -242,6 +271,7 @@ what is shipped and what is next. Every release is written up on the
 | | |
 | --- | --- |
 | [Documentation site](https://niki-docs.vercel.app) | Install, first turn, providers, keymap, permissions, status line, security. |
+| [Niki Duo](https://niki-docs.vercel.app/duo) | The opt-in planner lane, `/goal`, decision policy and `[duo]` settings. |
 | [`docs/niki/KEYMAP.md`](docs/niki/KEYMAP.md) | Every key binding. |
 | [`docs/niki/UI.md`](docs/niki/UI.md) | The screen, the glyphs, the motion schedule, and the `[ui]` settings. |
 | [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md) | How the agent, the UI, and the tools fit together. |

@@ -14,7 +14,7 @@ yourself.
 ### Linux x86_64
 
 ```bash
-VERSION=2.10.0
+VERSION=2.11.0-beta.1
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
@@ -47,13 +47,14 @@ install -m 755 "niki-${VERSION}-linux-x86_64/niki" "$HOME/.local/bin/niki"
 
 ### Windows x86_64
 
-The release publishes a `.zip` archive. CI installs it and runs `--version` on
-Windows; a full turn and shell execution have not been exercised there, so treat
-anything beyond startup as untested. Verify it against `SHA256SUMS`, then
-unpack it and put `niki.exe` on `PATH`:
+The release publishes a `.zip` archive. The release workflow installs it and
+runs one headless smoke turn from the installed binary against a loopback
+provider, so start-up and a full tool turn are exercised in CI; a first turn
+against a live provider still depends on beta feedback. Verify it against
+`SHA256SUMS`, then unpack it and put `niki.exe` on `PATH`:
 
 ```powershell
-$Version = "2.10.0"
+$Version = "2.11.0-beta.1"
 Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/niki-$Version-windows-x86_64.zip" -OutFile "niki-$Version-windows-x86_64.zip"
 Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/SHA256SUMS" -OutFile "SHA256SUMS"
 Get-FileHash "niki-$Version-windows-x86_64.zip" -Algorithm SHA256   # compare with SHA256SUMS

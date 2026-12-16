@@ -9,7 +9,7 @@ claim here is covered by a `TestBackend` buffer test in
 ## The screen
 
 ```text
-  >_ NIKI AGENT (v2.10.0)
+  >_ NIKI AGENT (v2.11.0-beta.1)
      ~/project
 
   To get started, describe a task or try one of these commands:

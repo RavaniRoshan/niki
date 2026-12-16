@@ -231,6 +231,11 @@ export function computeOrbitalScrollState(
   };
 }
 
+/** A hyphenated version is a beta pre-release (for example `2.11.0-beta.1`). */
+export function isPrerelease(version: string): boolean {
+  return version.includes('-');
+}
+
 /**
  * Computes the target normalized scroll progress [0, 1] for jumping to a specific orbital stage.
  */

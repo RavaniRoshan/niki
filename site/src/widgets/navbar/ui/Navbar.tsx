@@ -340,6 +340,14 @@ export function Navbar({
                 Docs
               </button>
               <a
+                href="#duo"
+                onClick={() => setOpenMenu(null)}
+                onMouseEnter={() => setOpenMenu(null)}
+                className={`${BTN.base} ${BTN.ghost}`}
+              >
+                Niki Duo
+              </a>
+              <a
                 href="#benchmarks"
                 onClick={() => setOpenMenu(null)}
                 onMouseEnter={() => setOpenMenu(null)}
@@ -870,6 +878,14 @@ export function Navbar({
                 <div className="mt-1 text-foreground font-medium">{lvl.title}</div>
               </a>
             ))}
+            <a
+              href="#duo"
+              onClick={() => setMobileOpen(false)}
+              className="col-span-2 border-r border-b border-grid bg-card/70 p-3 hover:bg-muted"
+            >
+              <div className="text-[10.5px] text-chart-1 dark:text-chart-2">NEW</div>
+              <div className="mt-1 text-foreground font-medium">Niki Duo beta</div>
+            </a>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button

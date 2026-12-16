@@ -11,8 +11,9 @@ profile is on: `--sandbox restricted` (or `[execution] profile = "restricted"`)
 puts the `shell` tool inside a bubblewrap sandbox where the workspace is
 writable, the rest of the filesystem is read-only and the network is
 unreachable. Hooks, MCP servers, the file tools and the `!` shortcut stay on the
-host, and there is no classifier. Run Niki in a container or under a dedicated
-user account when you need a boundary over everything; see
+host; Auto's classifier only recognises simple local `cargo` checks. Run Niki
+in a container or under a dedicated user account when you need a boundary over
+everything; see
 [Security](/security).
 :::
 

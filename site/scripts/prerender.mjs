@@ -33,7 +33,7 @@ const ROUTES = [
     path: '/',
     title: 'Niki Agent — a coding agent you can review and steer, in your terminal',
     description:
-      'Niki Agent edits your code from the terminal and shows every change beside the conversation, hunk by hunk, while it works. Point at a line to redirect it, undo a turn in one command. One native binary, eleven providers, no account, no telemetry.',
+      'Niki Agent edits your code from the terminal and shows every change beside the conversation, hunk by hunk, while it works. Point at a line to redirect it, undo a turn in one command. One native binary, eleven providers, no account, no telemetry. Now in beta: Niki Duo and goals that finish themselves.',
     changefreq: 'weekly',
     priority: '1.0',
   },

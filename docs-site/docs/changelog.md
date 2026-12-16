@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: bf0c8125a73ca25c124141bcb48705e9632efc98efb800d934c359490556ff13
+  source-sha256: 5c5d7655c27b0d3321391030f2595bcdd62a8db47d2468caf1d3a804cc521a16
 -->
 # Changelog
 
@@ -12,6 +12,8 @@ All notable changes to Niki Agent are recorded here. The format follows
 The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
+
+## [2.11.0-beta.1] - 2026-12-16
 
 ### Added
 
@@ -46,16 +48,18 @@ The product is a single Rust binary, distributed as one archive per platform.
   role inside its own allowance, never routes authorization decisions, and
   returns control to the peer on abstention, invalid output, timeout or two
   consecutive failures. It is disabled by default; with routing off both
-  agents work with the ordinary configured model alone.
+  agents work with the ordinary configured model alone. The app validates this
+  block at startup; the turn-loop call site arrives with the second worker.
 - The Duo terminal: `@planner` and `@coder` address either lane from the
   composer, each target keeps its own draft and cursor across switches and
   resizes, and a handoff line records the newest update. `/duo <outcome>`
-  starts the pair behind an explicit experimental warning naming the
-  allowance and that online research stays off; `/duo` shows status,
-  `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the
-  planner lane, whose decision history survives sleep and resume. Sending
-  to the planner while it is not running answers with a notice instead of
-  steering the Coder.
+  starts a goal with the planner lane enabled behind an explicit experimental
+  warning naming the allowance and that online research stays off; `/duo` shows
+  status, `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the
+  planner lane, whose decision history survives sleep and resume. Sending to the
+  planner while it is not running answers with a notice instead of steering the
+  Coder. The live second worker that runs planner turns is the next step; this
+  beta ships the control surface and planning state machine.
 - The Duo planning half: a decision policy, a restricted planner role and
   typed peer messages. Decisions are classified (routine, meaningful,
   architecture, authority) and carry an authorized default; on silence a
@@ -71,8 +75,8 @@ The product is a single Rust binary, distributed as one archive per platform.
   rendered at the recipient's next request boundary as a marked block —
   never as a user turn. The planner sleeps when nothing useful is left
   (two idle turns stop a line), a manual sleep persists until an explicit
-  wake, and a sleeping lane makes zero model calls. All of it is
-  exercised without a provider against scripted fixtures.
+  wake, and a sleeping lane makes zero model calls. All of it is exercised
+  without a provider against scripted fixtures.
 - `/goal <outcome>` runs a bounded goal inside the session. Lines shaped
   `C1: what must be true` under the outcome are its criteria; the turn
   report ends each turn with an `unmet:` line, and the session keeps
@@ -164,9 +168,6 @@ The product is a single Rust binary, distributed as one archive per platform.
   `context:` notice, and later requests are shrunk against it before they are
   sent, so a cap below the published figure costs one refusal instead of one
   per long turn.
-
-### Changed
-
 - Dependencies are reviewed on a schedule, not only in pull requests.
   Dependabot now watches the Rust workspace weekly (grouped compatible
   updates, `dependencies` label) beside the npm ecosystems, and a new
@@ -187,7 +188,6 @@ The product is a single Rust binary, distributed as one archive per platform.
   (1.89, read from `rust/Cargo.toml`) against the lockfile beside stable.
   Workflow helper tests pin the required behavior and the publish job's
   fail-on-failed-platform.
-
 - Permissions have one tested meaning across entry points. A capability
   matrix in the policy crate states, per action class (reads, edits,
   commands, network, integrations, questions), what each approval mode and
@@ -927,7 +927,8 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Install-time dependencies beyond the binary itself. Existing `~/.niki`
   configuration, sessions, and skills are kept.
 
-[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.10.0...HEAD
+[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.11.0-beta.1...HEAD
+[2.11.0-beta.1]: https://github.com/RavaniRoshan/niki-agent/compare/v2.10.0...v2.11.0-beta.1
 [2.10.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.7.0...v2.8.0
