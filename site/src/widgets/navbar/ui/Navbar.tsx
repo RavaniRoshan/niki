@@ -18,7 +18,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { BTN, CARD, isNavbarAttached, Keycap, NikiMark, ProviderIcon } from '../../../shared';
+import { BTN, CARD, DuoAnnouncementStripe, isNavbarAttached, Keycap, NikiMark, ProviderIcon } from '../../../shared';
 import {
   ECOSYSTEM_LOGOS_ROW_1,
   ECOSYSTEM_LOGOS_ROW_2,
@@ -278,6 +278,9 @@ export function Navbar({
       onMouseLeave={scheduleClose}
       className="fixed top-0 inset-x-0 z-50 w-full"
     >
+      <div className={effectiveLight ? 'surface-light-band' : ''}>
+        <DuoAnnouncementStripe frame="rails" />
+      </div>
       {/* Architectural Single-Row Navbar: Inlaid into hero at top, attached to symmetrical grid on scroll */}
       <div
         data-testid="floating-navbar"
@@ -294,7 +297,7 @@ export function Navbar({
               : effectiveLight
                 ? 'bg-background/92 backdrop-blur-md border-grid shadow-sm translate-y-0'
                 : 'bg-background/88 backdrop-blur-md border-grid shadow-md translate-y-0'
-            : 'bg-transparent border-transparent shadow-none translate-y-1.5'
+            : 'bg-transparent border-transparent shadow-none translate-y-0'
         }`}
       >
         {/* Symmetrical 3-track architectural frame matching the entire site */}
@@ -851,7 +854,7 @@ export function Navbar({
           type="button"
           aria-label="Close mega menu"
           onClick={() => setOpenMenu(null)}
-          className="hidden lg:block fixed inset-x-0 top-[68px] bottom-0 z-10 bg-black/50 cursor-default"
+          className="hidden lg:block fixed inset-x-0 top-[106px] bottom-0 z-10 bg-black/50 cursor-default"
         />
       )}
 

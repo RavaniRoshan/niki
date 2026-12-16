@@ -38,6 +38,7 @@ export function ReleaseCampaignSection() {
       id="duo"
       ariaLabel="Niki Duo beta release campaign"
       dataTestId="release-campaign-section"
+      className="scroll-mt-[112px]"
     >
       <SectionEyebrow
         index="NEW"

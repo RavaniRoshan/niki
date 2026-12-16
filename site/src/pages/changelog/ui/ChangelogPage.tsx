@@ -74,7 +74,7 @@ function ReleaseEntry({ release }: { release: ChangelogRelease }) {
   const itemCount = release.sections.reduce((sum, section) => sum + section.items.length, 0);
 
   return (
-    <article id={anchor} className={`scroll-mt-20 border ${CARD.cell} p-5 md:p-6`}>
+    <article id={anchor} className={`scroll-mt-32 border ${CARD.cell} p-5 md:p-6`}>
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="font-tech text-[15px] font-medium tracking-[0.02em] text-foreground">
           {release.unreleased ? 'Unreleased' : `v${release.version}`}

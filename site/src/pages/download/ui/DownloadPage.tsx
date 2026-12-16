@@ -348,7 +348,7 @@ export function DownloadPage() {
           </div>
         </div>
 
-        <section id="all-platforms" className="mt-12 scroll-mt-20">
+        <section id="all-platforms" className="mt-12 scroll-mt-32">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-tech text-[11px] uppercase tracking-[0.2em] text-muted-foreground">
               All platforms
