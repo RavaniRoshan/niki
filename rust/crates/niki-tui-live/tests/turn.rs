@@ -4,6 +4,7 @@
 //! stream events, and the test drives the same channel the screen reads.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -2310,6 +2311,350 @@ fn cancelling_a_waiting_submission_never_dispatches_it() {
         seen.lock().expect("lock").len(),
         0,
         "the canceled submission must not dispatch after the writer ends"
+    );
+}
+
+/// One line of the timed ownership log a writer-fairness test reads.
+#[derive(Debug, Clone)]
+struct OwnershipEvent {
+    seq: u64,
+    at_ms: u128,
+    id: &'static str,
+    root: &'static str,
+    start: bool,
+    active_on_root: usize,
+}
+
+/// A stub ownership log: who started, who ended, when, and how many writers
+/// were live on that root at the moment.
+struct OwnershipLog {
+    origin: std::time::Instant,
+    seq: std::sync::atomic::AtomicU64,
+    events: Mutex<Vec<OwnershipEvent>>,
+    active: Mutex<std::collections::HashMap<&'static str, usize>>,
+}
+
+impl OwnershipLog {
+    fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+            seq: std::sync::atomic::AtomicU64::new(0),
+            events: Mutex::new(Vec::new()),
+            active: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn start(&self, id: &'static str, root: &'static str) {
+        let mut active = self.active.lock().expect("active");
+        let count = active.entry(root).or_insert(0);
+        *count += 1;
+        let on_root = *count;
+        drop(active);
+        self.events.lock().expect("events").push(OwnershipEvent {
+            seq: self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            at_ms: self.origin.elapsed().as_millis(),
+            id,
+            root,
+            start: true,
+            active_on_root: on_root,
+        });
+    }
+
+    fn end(&self, id: &'static str, root: &'static str) {
+        let mut active = self.active.lock().expect("active");
+        let count = active.entry(root).or_insert(0);
+        *count = count.saturating_sub(1);
+        let on_root = *count;
+        drop(active);
+        self.events.lock().expect("events").push(OwnershipEvent {
+            seq: self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            at_ms: self.origin.elapsed().as_millis(),
+            id,
+            root,
+            start: false,
+            active_on_root: on_root,
+        });
+    }
+
+    fn snapshot(&self) -> Vec<OwnershipEvent> {
+        self.events.lock().expect("events").clone()
+    }
+}
+
+/// A provider that logs its ownership from the request until the stream drops.
+#[derive(Clone)]
+struct OwnedProvider {
+    id: &'static str,
+    root: &'static str,
+    log: Arc<OwnershipLog>,
+    gate: Option<Arc<Mutex<Receiver<()>>>>,
+}
+
+struct OwnedStream {
+    id: &'static str,
+    root: &'static str,
+    log: Arc<OwnershipLog>,
+    inner: BoxStream<'static, Result<StreamEvent, ProviderError>>,
+}
+
+impl Stream for OwnedStream {
+    type Item = Result<StreamEvent, ProviderError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.poll_next_unpin(cx)
+    }
+}
+
+impl Drop for OwnedStream {
+    fn drop(&mut self) {
+        self.log.end(self.id, self.root);
+    }
+}
+
+impl Provider for OwnedProvider {
+    fn name(&self) -> &str {
+        "owned"
+    }
+
+    fn stream(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        self.log.start(self.id, self.root);
+        if let Some(gate) = &self.gate {
+            let _ = gate.lock().expect("gate").recv();
+        }
+        let events = text_turn(&format!("{}-answer", self.id));
+        Box::pin(OwnedStream {
+            id: self.id,
+            root: self.root,
+            log: Arc::clone(&self.log),
+            inner: futures_util::stream::iter(events.into_iter().map(Ok)).boxed(),
+        })
+    }
+}
+
+type OwnedSlot = (&'static str, PathBuf, &'static str);
+
+struct OwnedFactory {
+    log: Arc<OwnershipLog>,
+    slots: Arc<Mutex<VecDeque<OwnedSlot>>>,
+}
+
+impl SessionFactory for OwnedFactory {
+    fn create(&self, seed: SessionSeed) -> (App, WorkerHandle) {
+        let (id, root, root_name) = self
+            .slots
+            .lock()
+            .expect("slots")
+            .pop_front()
+            .expect("a scheduled side session");
+        let provider = OwnedProvider {
+            id,
+            root: root_name,
+            log: Arc::clone(&self.log),
+            gate: None,
+        };
+        let ctx = ToolContext::new(&root).expect("side root");
+        let worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+            Ok(Agent::new(
+                Box::new(provider.clone()),
+                ctx.clone(),
+                AgentConfig {
+                    model: "mock-model".to_owned(),
+                    ..AgentConfig::default()
+                },
+            )
+            .with_policy(parts.mode, AllowList::parse(""))
+            .with_cancel(parts.cancel)
+            .with_approver(parts.approver))
+        });
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: seed.mode,
+            cwd: root,
+        });
+        app.set_processes(worker.processes());
+        (app, worker)
+    }
+}
+
+fn submit_typed(supervisor: &mut SessionSupervisor, text: &str) {
+    type_into(supervisor.active_app_mut(), text);
+    let command = supervisor
+        .active_app_mut()
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .expect("a submit command");
+    assert!(matches!(command, Command::Submit(_)));
+    let _ = supervisor.route_active(command);
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn same_root_writers_serialize_fairly_while_other_root_advances_and_cancel_stays_dead() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let other = tempfile::tempdir().expect("other root");
+    let log = Arc::new(OwnershipLog::new());
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate_rx));
+    let main_provider = OwnedProvider {
+        id: "A",
+        root: "workspace",
+        log: Arc::clone(&log),
+        gate: Some(gate),
+    };
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(main_provider.clone()),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel)
+        .with_approver(parts.approver))
+    });
+    let slots = Arc::new(Mutex::new(VecDeque::from([
+        ("B", workspace.path().to_path_buf(), "workspace"),
+        ("C", workspace.path().to_path_buf(), "workspace"),
+        ("D", other.path().to_path_buf(), "other"),
+    ])));
+    let factory = OwnedFactory {
+        log: Arc::clone(&log),
+        slots,
+    };
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(Arc::new(factory)),
+        4,
+    );
+
+    // A owns the workspace permit and holds it until the test releases it.
+    submit_typed(&mut supervisor, "job a");
+    wait_until("A to start", || {
+        log.snapshot()
+            .iter()
+            .any(|event| event.id == "A" && event.start)
+    });
+
+    // B and C are same-root writers queued behind A. D is another root.
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "b"
+    ));
+    submit_typed(&mut supervisor, "job b");
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "c"
+    ));
+    submit_typed(&mut supervisor, "job c");
+    assert!(supervisor.open_side(
+        Vec::new(),
+        Vec::new(),
+        niki_agent::ReplayReport::default(),
+        None,
+        "d"
+    ));
+    submit_typed(&mut supervisor, "job d");
+
+    // The other root advances while A still holds the workspace permit.
+    wait_until("D to finish while A is held", || {
+        log.snapshot()
+            .iter()
+            .any(|event| event.id == "D" && !event.start)
+    });
+    let before_cancel = log.snapshot();
+    assert!(
+        !before_cancel
+            .iter()
+            .any(|event| event.id == "B" || event.id == "C"),
+        "same-root queued jobs wait while A runs: {before_cancel:?}"
+    );
+
+    // Cancel the middle job B while it is still queued.
+    assert!(supervisor.activate_index(1));
+    let cancel = supervisor
+        .active_app_mut()
+        .handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .expect("the cancel chord");
+    assert!(matches!(cancel, Command::Cancel));
+    let _ = supervisor.route_active(cancel);
+    supervisor.drain();
+    assert_eq!(
+        supervisor.app_at(1).expect("B").status.turn,
+        TurnState::Cancelled,
+        "cancelled queued work is settled instead of staying stuck working"
+    );
+
+    // Release A: C must run, B must never run.
+    let _ = gate_tx.send(());
+    drain_until(&mut supervisor, "C to finish after A", |sup| {
+        sup.app_at(2)
+            .is_some_and(|app| rows_text(app).contains("C-answer"))
+            && sup
+                .app_at(0)
+                .is_some_and(|app| rows_text(app).contains("A-answer"))
+    });
+
+    let events = log.snapshot();
+    assert!(
+        !events.iter().any(|event| event.id == "B"),
+        "the cancelled middle job never reached a provider: {events:?}"
+    );
+    assert!(
+        !rows_text(supervisor.app_at(1).expect("B")).contains("B-answer"),
+        "the cancelled job produced no work"
+    );
+    let mut sequence: Vec<(&'static str, bool)> = Vec::new();
+    for event in &events {
+        if event.root == "workspace" {
+            sequence.push((event.id, event.start));
+        }
+    }
+    assert_eq!(
+        sequence,
+        vec![("A", true), ("A", false), ("C", true), ("C", false)],
+        "same-root writers never overlap: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.start || event.active_on_root == 1),
+        "no root ever had two live writers: {events:?}"
+    );
+    let a_end = events
+        .iter()
+        .find(|event| event.id == "A" && !event.start)
+        .expect("A end");
+    let d_start = events
+        .iter()
+        .find(|event| event.id == "D" && event.start)
+        .expect("D start");
+    let d_end = events
+        .iter()
+        .find(|event| event.id == "D" && !event.start)
+        .expect("D end");
+    assert!(
+        d_start.seq < d_end.seq && d_end.seq < a_end.seq,
+        "the other root finished at {} ms while the workspace writer was held: {events:?}",
+        d_end.at_ms
     );
 }
 

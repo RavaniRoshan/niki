@@ -539,7 +539,7 @@ impl SessionSupervisor {
             other != index
                 && slot.app.status.writes != niki_policy::WriteAccess::Deny
                 && same_root(&slot.app.status.cwd, me.app.status.cwd.as_str())
-                && (slot.busy || slot.app.status.turn.is_busy() || slot.app.has_running_processes())
+                && (slot.busy || slot.app.has_running_processes())
         })
     }
 
@@ -731,13 +731,29 @@ impl SessionSupervisor {
                 Routed::None
             }
             Command::Cancel => {
-                self.sessions[index].reply = None;
-                self.sessions[index].question_reply = None;
+                let slot = &mut self.sessions[index];
+                slot.reply = None;
+                slot.question_reply = None;
                 // A cancel stops the running turn and retracts anything still
                 // queued: a held submission must never start because the
                 // writer it waited for finished after the person gave up.
-                self.sessions[index].held.clear();
-                self.sessions[index].worker.cancel();
+                slot.held.clear();
+                slot.worker.cancel();
+                if !slot.busy && slot.app.status.turn.is_busy() {
+                    // The view was marked Working when the submission was
+                    // written down, but the worker never received it. Settle
+                    // the turn here so the canceled slot stops holding the
+                    // root's writer gate for work that never ran.
+                    slot.app.apply(niki_agent::AgentEvent::Cancelled);
+                    let outcome = niki_agent::RunOutcome {
+                        text: String::new(),
+                        steps: 0,
+                        tool_calls: 0,
+                        stop: niki_agent::StopReason::Other("cancelled".to_owned()),
+                        usage: niki_agent::Usage::default(),
+                    };
+                    let _ = slot.app.finish(Ok(outcome));
+                }
                 Routed::None
             }
             Command::Mode(mode) => {
