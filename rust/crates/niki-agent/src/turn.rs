@@ -461,6 +461,19 @@ impl Agent {
         audit_context(&self.system_text(), &self.messages, &self.registry)
     }
 
+    /// The effective capability per action class, from the same policy parts
+    /// the gate enforces.
+    ///
+    /// Discovery and invocation read one matrix: a tool offered in a request
+    /// is one the gate would admit or the person could approve, and a tool the
+    /// policy refuses (`--read-only`'s file mutators) is not offered at all.
+    #[must_use]
+    pub fn capability_matrix(
+        &self,
+    ) -> std::collections::BTreeMap<niki_policy::ActionClass, niki_policy::Capability> {
+        niki_policy::capability_matrix(self.mode, self.writes, &self.allow)
+    }
+
     /// Run one prompt to completion.
     ///
     /// Every event is passed to `on_event` as it happens. A provider failure
@@ -553,7 +566,12 @@ impl Agent {
             let mut retries = 0u32;
             let mut shrunk = false;
             let (turn_text, calls, stop_reason) = loop {
-                let request = self.request(self.messages.clone(), tool_specs(&self.registry));
+                let request = self.request(
+                    self.messages.clone(),
+                    tool_specs(&self.registry, &|name| {
+                        self.writes.is_denied() && self.is_write_tool(name)
+                    }),
+                );
                 let expected =
                     audit_context(&request.system, &self.messages, &self.registry).total_tokens();
                 let mut reported: Option<Usage> = None;
@@ -1651,12 +1669,24 @@ fn describe_arguments(args: &Value) -> String {
 }
 
 /// The tool array for a request, read back from the registry's JSON form.
-fn tool_specs(registry: &Registry) -> Vec<ToolSpec> {
+///
+/// `denied` names the tools the session's policy never runs — today only the
+/// file mutators under `--read-only`. A refused tool is not offered for
+/// discovery either: the model is never told about an action it cannot take,
+/// so what the schema advertises and what the gate admits are the same list.
+/// Everything else stays in the array; an ask-gated tool is still offered
+/// because the person can approve it, and the same gate answers at invocation.
+fn tool_specs(registry: &Registry, denied: &dyn Fn(&str) -> bool) -> Vec<ToolSpec> {
     let Value::Array(items) = registry.specs() else {
         return Vec::new();
     };
     items
         .into_iter()
+        .filter(|item| {
+            item.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !denied(name))
+        })
         .filter_map(|item| {
             Some(ToolSpec {
                 name: item.get("name")?.as_str()?.to_owned(),

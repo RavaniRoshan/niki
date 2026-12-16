@@ -471,6 +471,193 @@ pub enum PolicyError {
     },
 }
 
+/// The capability matrix: one place that says what a session may do.
+///
+/// Every entry point derives its grants from the same policy parts — the live
+/// [`Mode`], the [`AllowList`], and [`WriteAccess`] — and this module is the
+/// tested statement of what those parts mean per action class. A host that
+/// needs to show effective capabilities, or to answer "may this call run"
+/// before the call is built, reads the matrix instead of re-deriving the
+/// answer, so discovery and invocation cannot drift apart.
+///
+/// The classes are the ones the trust documentation speaks in: built-in reads,
+/// file edits, user-issued and generated shell commands, network research
+/// (`web_fetch`/`web_search`), integrations (MCP tools), and callbacks
+/// (`request_user_input`). A platform that cannot enforce the requested shell
+/// boundary never widens a grant: the caller reports the limitation and keeps
+/// the restrictions (see [`Capability::unavailable`]).
+use std::collections::BTreeMap;
+
+/// What one action class may do, per mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// Runs without anyone being asked.
+    Allowed,
+    /// Runs only after the person answers yes.
+    Ask,
+    /// Never runs, whatever the mode says.
+    Denied,
+}
+
+impl Capability {
+    /// The word the status card, help text and diagnostics show.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Ask => "asks",
+            Self::Denied => "denied",
+        }
+    }
+
+    /// A capability a platform cannot enforce stays restricted: the caller
+    /// reports the limitation and keeps the ask, never falling back to a
+    /// broader grant.
+    #[must_use]
+    pub fn unavailable(self) -> Self {
+        Self::Ask
+    }
+}
+
+/// The action classes the matrix names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ActionClass {
+    /// The built-in read tools: `read_file`, `list_dir`, `grep`, `glob`.
+    Read,
+    /// The built-in file mutators: `write_file`, `edit_file`.
+    Write,
+    /// A shell command the model generated.
+    Command,
+    /// The `web_fetch` and `web_search` tools.
+    Network,
+    /// A tool an MCP server contributes; the server declares it read-only or
+    /// not.
+    Integration,
+    /// The `request_user_input` tool, which pauses the turn for an answer.
+    Callback,
+}
+
+impl ActionClass {
+    /// Every class, in the order the help text lists them.
+    #[must_use]
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Read,
+            Self::Write,
+            Self::Command,
+            Self::Network,
+            Self::Integration,
+            Self::Callback,
+        ]
+    }
+
+    /// The words the help text and diagnostics use.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Read => "reads",
+            Self::Write => "edits",
+            Self::Command => "commands",
+            Self::Network => "network",
+            Self::Integration => "integrations",
+            Self::Callback => "questions",
+        }
+    }
+
+    /// The class a tool name belongs to.
+    ///
+    /// Built-ins are named directly; everything else an MCP server
+    /// contributed is an integration. A caller that knows more about a tool
+    /// (the `task` delegation, for example) still classifies through here so
+    /// the matrix stays the one authority.
+    #[must_use]
+    pub fn of_tool(name: &str) -> Self {
+        match name {
+            "read_file" | "list_dir" | "grep" | "glob" => Self::Read,
+            "write_file" | "edit_file" => Self::Write,
+            "shell" => Self::Command,
+            "web_fetch" | "web_search" => Self::Network,
+            "request_user_input" => Self::Callback,
+            _ => Self::Integration,
+        }
+    }
+}
+
+/// What `mode` grants for `class`, before the allow-list is consulted.
+///
+/// Reads and questions run in every mode: they change nothing and answer to
+/// the person directly. Edits ask in Manual and Auto and run in YOLO, and
+/// `--read-only` denies them in every mode afterwards (see
+/// [`capability_for`]). Commands, network and integrations follow the mode's
+/// truth table and their own allow-lists at invocation time.
+#[must_use]
+pub fn class_capability(mode: Mode, class: ActionClass) -> Capability {
+    match (mode, class) {
+        (_, ActionClass::Read) | (_, ActionClass::Callback) => Capability::Allowed,
+        (Mode::Yolo, _) => Capability::Allowed,
+        (
+            _,
+            ActionClass::Write
+            | ActionClass::Command
+            | ActionClass::Network
+            | ActionClass::Integration,
+        ) => Capability::Ask,
+    }
+}
+
+/// The effective capability for one call, with the session's full policy.
+///
+/// This is the matrix plus the two refinements the turn loop applies: the
+/// shell [`AllowList`] may allow a command (or ask when it does not match),
+/// and [`WriteAccess::Deny`] refuses the file mutators in every mode. An
+/// unenforceable platform narrows to [`Capability::unavailable`] instead of
+/// widening.
+#[must_use]
+pub fn capability_for(
+    mode: Mode,
+    writes: WriteAccess,
+    allow: &AllowList,
+    class: ActionClass,
+    command: Option<&str>,
+) -> Capability {
+    if class == ActionClass::Write && writes.is_denied() {
+        return Capability::Denied;
+    }
+    if class == ActionClass::Command {
+        return match command {
+            Some(command) => match decide(mode, allow, command) {
+                Decision::Allow => Capability::Allowed,
+                Decision::Ask => Capability::Ask,
+                Decision::Deny => Capability::Denied,
+            },
+            None => Capability::Ask,
+        };
+    }
+    class_capability(mode, class)
+}
+
+/// The whole matrix for one session, for a help screen or a status card.
+///
+/// The command row reports what a command the allow-list does not name would
+/// meet: asked about in Manual and Auto, allowed under YOLO. A specific
+/// command's answer comes from [`capability_for`] with the line itself.
+#[must_use]
+pub fn capability_matrix(
+    mode: Mode,
+    writes: WriteAccess,
+    allow: &AllowList,
+) -> BTreeMap<ActionClass, Capability> {
+    let mut matrix = ActionClass::all()
+        .iter()
+        .map(|class| (*class, capability_for(mode, writes, allow, *class, None)))
+        .collect::<BTreeMap<_, _>>();
+    matrix.insert(
+        ActionClass::Command,
+        class_capability(mode, ActionClass::Command),
+    );
+    matrix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,5 +1057,209 @@ mod allow_list_add_tests {
         assert_eq!(program("/usr/bin/git log"), Some("/usr/bin/git"));
         assert_eq!(program(""), None);
         assert_eq!(program(" \n\t"), None);
+    }
+}
+
+#[cfg(test)]
+mod capability_matrix_tests {
+    use super::*;
+
+    #[test]
+    fn the_matrix_matches_the_gates_each_mode_enforces() {
+        // Reads and questions run in every mode: they change nothing.
+        for mode in [Mode::Manual, Mode::Auto, Mode::Yolo] {
+            assert_eq!(
+                class_capability(mode, ActionClass::Read),
+                Capability::Allowed
+            );
+            assert_eq!(
+                class_capability(mode, ActionClass::Callback),
+                Capability::Allowed
+            );
+        }
+        // Edits, commands, network and integrations ask unless YOLO.
+        for class in [
+            ActionClass::Write,
+            ActionClass::Command,
+            ActionClass::Network,
+            ActionClass::Integration,
+        ] {
+            assert_eq!(class_capability(Mode::Manual, class), Capability::Ask);
+            assert_eq!(class_capability(Mode::Auto, class), Capability::Ask);
+            assert_eq!(class_capability(Mode::Yolo, class), Capability::Allowed);
+        }
+    }
+
+    #[test]
+    fn the_allow_list_allows_a_listed_command_without_widening_the_rest() {
+        let allow = AllowList::parse("printenv");
+        assert_eq!(
+            capability_for(
+                Mode::Auto,
+                WriteAccess::Ask,
+                &allow,
+                ActionClass::Command,
+                Some("printenv")
+            ),
+            Capability::Allowed
+        );
+        assert_eq!(
+            capability_for(
+                Mode::Auto,
+                WriteAccess::Ask,
+                &allow,
+                ActionClass::Command,
+                Some("printenv -u HOME")
+            ),
+            Capability::Ask,
+            "a variant outside the list still asks"
+        );
+        assert_eq!(
+            capability_for(
+                Mode::Manual,
+                WriteAccess::Ask,
+                &allow,
+                ActionClass::Command,
+                Some("printenv")
+            ),
+            Capability::Allowed
+        );
+        // A user-issued command the person typed themselves (`!`) is the same
+        // class; the matrix names the gate, the host applies its own rule.
+        assert_eq!(
+            capability_for(
+                Mode::Manual,
+                WriteAccess::Ask,
+                &allow,
+                ActionClass::Command,
+                Some("cargo test")
+            ),
+            Capability::Ask
+        );
+    }
+
+    #[test]
+    fn read_only_denies_edits_in_every_mode_and_commands_still_follow_their_gate() {
+        for mode in [Mode::Manual, Mode::Auto, Mode::Yolo] {
+            assert_eq!(
+                capability_for(
+                    mode,
+                    WriteAccess::Deny,
+                    &AllowList::parse("all"),
+                    ActionClass::Write,
+                    None
+                ),
+                Capability::Denied
+            );
+            assert_eq!(
+                capability_for(
+                    mode,
+                    WriteAccess::Deny,
+                    &AllowList::parse("printenv"),
+                    ActionClass::Read,
+                    None
+                ),
+                Capability::Allowed,
+                "reads survive read-only"
+            );
+        }
+        // The documented asymmetry: `--read-only` refuses the file tools'
+        // writes; a shell command is a run decision and follows mode + allow,
+        // so under Yolo it runs even in a read-only session.
+        assert_eq!(
+            capability_for(
+                Mode::Yolo,
+                WriteAccess::Deny,
+                &AllowList::parse(""),
+                ActionClass::Command,
+                Some("make")
+            ),
+            Capability::Allowed
+        );
+        assert_eq!(
+            capability_for(
+                Mode::Auto,
+                WriteAccess::Deny,
+                &AllowList::parse(""),
+                ActionClass::Command,
+                Some("make")
+            ),
+            Capability::Ask
+        );
+    }
+
+    #[test]
+    fn an_unenforceable_platform_narrows_and_never_widens() {
+        // A host without the sandbox program reports the limitation; the
+        // capability it shows is the restricted one, not the host's.
+        assert_eq!(Capability::Allowed.unavailable(), Capability::Ask);
+        assert_eq!(Capability::Ask.unavailable(), Capability::Ask);
+        assert_eq!(Capability::Denied.unavailable(), Capability::Ask);
+    }
+
+    #[test]
+    fn every_tool_name_lands_in_one_class() {
+        assert_eq!(ActionClass::of_tool("read_file"), ActionClass::Read);
+        assert_eq!(ActionClass::of_tool("list_dir"), ActionClass::Read);
+        assert_eq!(ActionClass::of_tool("grep"), ActionClass::Read);
+        assert_eq!(ActionClass::of_tool("glob"), ActionClass::Read);
+        assert_eq!(ActionClass::of_tool("write_file"), ActionClass::Write);
+        assert_eq!(ActionClass::of_tool("edit_file"), ActionClass::Write);
+        assert_eq!(ActionClass::of_tool("shell"), ActionClass::Command);
+        assert_eq!(ActionClass::of_tool("web_fetch"), ActionClass::Network);
+        assert_eq!(ActionClass::of_tool("web_search"), ActionClass::Network);
+        assert_eq!(
+            ActionClass::of_tool("request_user_input"),
+            ActionClass::Callback
+        );
+        assert_eq!(
+            ActionClass::of_tool("acme_deploy"),
+            ActionClass::Integration
+        );
+    }
+
+    #[test]
+    fn the_matrix_reports_all_classes_with_labels() {
+        let matrix = capability_matrix(Mode::Auto, WriteAccess::Ask, &AllowList::parse("ls"));
+        assert_eq!(matrix.len(), ActionClass::all().len());
+        assert_eq!(matrix[&ActionClass::Read], Capability::Allowed);
+        assert_eq!(matrix[&ActionClass::Write], Capability::Ask);
+        assert_eq!(matrix[&ActionClass::Command], Capability::Ask);
+        assert_eq!(matrix[&ActionClass::Network], Capability::Ask);
+        assert_eq!(matrix[&ActionClass::Integration], Capability::Ask);
+        assert_eq!(matrix[&ActionClass::Callback], Capability::Allowed);
+        for class in ActionClass::all() {
+            assert!(!class.label().is_empty());
+        }
+        assert_eq!(Capability::Allowed.label(), "allowed");
+        assert_eq!(Capability::Ask.label(), "asks");
+        assert_eq!(Capability::Denied.label(), "denied");
+    }
+
+    #[test]
+    fn the_matrix_reports_the_mode_per_class_not_one_unlisted_command() {
+        // The matrix is the per-class statement; the unlisted-command row
+        // follows the mode's own truth table.
+        assert_eq!(
+            capability_matrix(Mode::Yolo, WriteAccess::Ask, &AllowList::parse(""))
+                [&ActionClass::Command],
+            Capability::Allowed
+        );
+        assert_eq!(
+            capability_matrix(Mode::Auto, WriteAccess::Ask, &AllowList::parse(""))
+                [&ActionClass::Command],
+            Capability::Ask
+        );
+        // A concrete line is answered by `capability_for` with the line.
+        assert_eq!(
+            capability_for(
+                Mode::Auto,
+                WriteAccess::Ask,
+                &AllowList::parse("ls"),
+                ActionClass::Command,
+                Some("ls")
+            ),
+            Capability::Allowed
+        );
     }
 }

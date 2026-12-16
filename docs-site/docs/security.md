@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 705037d2f681793bcbe7148d7780472e791fb0cd148248c76d8c9397bc39e3fe
+  source-sha256: 202bb5c685a70e98575ad81b8ad122a853db7426bf11f05bbbba0d06552086b5
 -->
 # Security policy
 
@@ -86,6 +86,11 @@ mode.
 
 | Boundary | What crosses it |
 | --- | --- |
+| Built-in reads | `read_file`, `list_dir`, `grep` and `glob` run inside the workspace root in every approval mode; they change nothing. |
+| File edits | `write_file` and `edit_file` ask in Manual and Auto (Auto runs a workspace write unattended), run in YOLO, and are refused in every mode under `--read-only`. A read-only session is not offered the write tools at all. |
+| Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it, Auto allows a listed command and asks otherwise, YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is. |
+| Network research | `web_fetch` and `web_search` go through the approval callback in Manual and Auto and run in YOLO. |
+| Integrations | An MCP tool the server did not declare read-only meets the same approval callback; a read-only one does not. |
 | Model provider | Your prompt, the context Niki assembles, and tool results. |
 | MCP servers you configure | They run as you, with your filesystem and network access. |
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |

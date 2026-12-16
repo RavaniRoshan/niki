@@ -43,6 +43,12 @@ export const CHANGELOG: ChangelogRelease[] = [
         ]
       },
       {
+        "title": "Changed",
+        "items": [
+          "Permissions have one tested meaning across entry points. A capability matrix in the policy crate states, per action class (reads, edits, commands, network, integrations, questions), what each approval mode and `--read-only` grant; the turn loop derives both tool discovery and the invocation gate from it, so a tool the policy refuses (`--read-only`'s file mutators) is not advertised to the model and cannot run. The full-screen status card shows the row, and `niki -n --output-format json` reports a `capabilities` object; restrictions survive model switches, forks and resume because every rebuild re-applies the same session parts."
+        ]
+      },
+      {
         "title": "Fixed",
         "items": [
           "Child processes no longer inherit provider credentials. Every program Niki starts — the shell tool, hooks, the `!` shell, the status line, the editor, clipboard readers, MCP stdio servers, `/preview`'s browser and take children — is stripped of provider key variables and credential-shaped names (`*_API_KEY`, `*_TOKEN`, `*_SECRET`), on the host profile and inside the restricted sandbox alike. `[execution].env_keep` in `config.toml` forwards a named variable on purpose, and `niki doctor` still prints only credential names, never values.",

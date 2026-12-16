@@ -437,6 +437,13 @@ fn json_output_prints_one_object_with_the_answer_and_usage() {
         part("system") + part("tool_schemas") + part("messages"),
         "{stdout}"
     );
+
+    let capabilities = &value["capabilities"];
+    assert_eq!(capabilities["reads"], "allowed", "{stdout}");
+    assert_eq!(capabilities["edits"], "asks", "{stdout}");
+    assert_eq!(capabilities["commands"], "asks", "{stdout}");
+    assert_eq!(capabilities["network"], "asks", "{stdout}");
+    assert_eq!(capabilities["questions"], "allowed", "{stdout}");
 }
 
 /// Parse one JSON object per stdout line, failing with the offending line.
@@ -1544,4 +1551,57 @@ fn a_shell_child_gets_a_filtered_environment() {
         !tool_result.contains("test-token-value"),
         "env_keep widened past its name: {tool_result}"
     );
+}
+
+/// A read-only headless run hides the file mutators from discovery and
+/// refuses a call of one: the request the mock receives carries no
+/// `write_file` schema, and the tool result the next request reports is the
+/// read-only refusal, not a write.
+#[test]
+fn read_only_refuses_writes_and_hides_them_from_discovery() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let (base_url, seen) = serve(vec![tool_call_turn(), answer_turn()]);
+    let config = config_dir.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "create hello.txt",
+            "--mode",
+            "auto",
+            "--read-only",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    assert_eq!(stdout, "Wrote hello.txt.\n");
+    assert!(
+        !workspace.path().join("hello.txt").exists(),
+        "read-only must not write"
+    );
+
+    let requests = seen.lock().expect("lock");
+    assert!(
+        !requests[0].contains("\"write_file\""),
+        "the write tool is not advertised: {}",
+        requests[0]
+    );
+    assert!(requests[1].contains("read-only"), "{}", requests[1]);
 }

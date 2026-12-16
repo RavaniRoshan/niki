@@ -2459,6 +2459,7 @@ impl App {
             StatusField::new("session file", self.session_file_label()),
             StatusField::new("workspace", self.status.cwd.clone()),
             StatusField::new("execution", self.execution_label()),
+            StatusField::new("capabilities", self.capabilities_label()),
             StatusField::new("tokens", self.tokens_label()),
             StatusField::new("skills", self.skills.list().len().to_string()),
         ];
@@ -2481,6 +2482,22 @@ impl App {
                 "restricted shell (hooks and MCP servers stay on the host)".to_owned()
             }
         }
+    }
+
+    /// The effective capability per action class, from the policy in force.
+    ///
+    /// The same matrix the gate enforces, so what the card says is what a call
+    /// meets: `reads allowed · edits asks · commands asks · network asks ·
+    /// integrations asks · questions allowed`, with read-only shown as
+    /// `denied`.
+    fn capabilities_label(&self) -> String {
+        let matrix =
+            niki_policy::capability_matrix(self.status.mode, self.status.writes, &self.allow);
+        niki_policy::ActionClass::all()
+            .iter()
+            .map(|class| format!("{} {}", class.label(), matrix[class].label()))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn session_label(&self) -> String {

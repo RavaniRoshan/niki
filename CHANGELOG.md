@@ -91,6 +91,18 @@ The product is a single Rust binary, distributed as one archive per platform.
   sent, so a cap below the published figure costs one refusal instead of one
   per long turn.
 
+### Changed
+
+- Permissions have one tested meaning across entry points. A capability
+  matrix in the policy crate states, per action class (reads, edits,
+  commands, network, integrations, questions), what each approval mode and
+  `--read-only` grant; the turn loop derives both tool discovery and the
+  invocation gate from it, so a tool the policy refuses (`--read-only`'s
+  file mutators) is not advertised to the model and cannot run. The
+  full-screen status card shows the row, and `niki -n --output-format json`
+  reports a `capabilities` object; restrictions survive model switches,
+  forks and resume because every rebuild re-applies the same session parts.
+
 ### Fixed
 
 - Child processes no longer inherit provider credentials. Every program Niki

@@ -255,10 +255,12 @@ answering happens only in that view, exactly once. At most
 `max_live_sessions` sessions run at once (two by default, four at most).
 Two write-capable sessions rooted at the same directory never run turns at
 the same time: the second submit waits, visibly, until the first finishes;
-a read-only session (`--read-only`) is exempt because its tools cannot write.
-Quitting stops and saves every live view. A session under another root is
-still opened with `niki --root <path>`, never by silently changing roots
-under a live worker.
+a read-only session (`--read-only`) is exempt from the wait because its file
+tools cannot write — its shell commands still follow `--mode` and
+`--allow`, so a read-only session that also wants no shell writes needs
+`--mode manual` with a narrow allow-list. Quitting stops and saves every
+live view. A session under another root is still opened with
+`niki --root <path>`, never by silently changing roots under a live worker.
 
 The pinned hunk is the return point: `restore_workspace` matches its
 fingerprint against the freshly collected bytes, so a hunk that moved shows
@@ -489,6 +491,27 @@ the footer. The row's height is reserved whether or not anything is attached,
 so sending a prompt does not move the composer down; with nothing attached it
 is zero rows. A chip in the draft — `[image #1: shot.png]` — is where that image
 sits in the text, and `Backspace` over the chip drops it from both.
+
+## Effective capabilities
+
+The status card carries a `capabilities` row, derived from the same policy the
+gate enforces — the approval mode, the shell allow-list and `--read-only` — so
+what it shows is what a call meets:
+
+```text
+capabilities: reads allowed · edits asks · commands asks · network asks ·
+              integrations asks · questions allowed
+```
+
+`--read-only` shows `edits denied` and the write tools are also absent from
+the requests the model receives: a tool the policy refuses is never offered
+for discovery. A headless run reports the same map in the `capabilities` key
+of `--output-format json`. The classes are the trust documentation's: reads
+(`read_file`, `list_dir`, `grep`, `glob`), edits (`write_file`, `edit_file`),
+commands (the shell, user-issued `!` lines follow the same allow-list),
+network (`web_fetch`, `web_search`), integrations (MCP tools) and questions
+(`request_user_input`). A shell command the allow-list names runs without
+asking; the row always reports the per-class default.
 
 ## The key overlay
 

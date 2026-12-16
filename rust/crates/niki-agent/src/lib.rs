@@ -66,7 +66,10 @@ pub use context::{
 pub use error::AgentError;
 pub use event::{AgentEvent, RunOutcome};
 pub use history::ReplayReport;
-pub use niki_policy::{AllowList, Decision, Mode, WriteAccess};
+pub use niki_policy::{
+    ActionClass, AllowList, Capability, Decision, Mode, WriteAccess, capability_for,
+    capability_matrix, class_capability,
+};
 pub use niki_provider::{Message, Provider, Role, StopReason, Usage};
 pub use steering::Steering;
 pub use turn::{Agent, AgentConfig, DEFAULT_SYSTEM_PROMPT};

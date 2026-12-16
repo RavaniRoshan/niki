@@ -869,6 +869,9 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     let mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
     let writes = write_access(options.read_only);
+    // Reported in the `--json` object after the turn: captured before the
+    // policy parts move into the delegation and the agent.
+    let capabilities = capabilities_json(mode, writes, &allow);
     let settings = agent_config(&options, &spec, &skills, &instructions)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1162,6 +1165,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                     "tools": audit.tool_count,
                     "total": audit.total_tokens(),
                 },
+                "capabilities": capabilities,
                 "stop": stop_label(&outcome.stop),
                 "session": session.as_ref().map(SessionId::as_str),
             });
@@ -1357,6 +1361,22 @@ fn record(
 /// Why the turn ended, in the JSON output's vocabulary.
 fn stop_label(stop: &StopReason) -> &'static str {
     stop.kind().label()
+}
+
+/// The capability matrix a headless run reports, per action class.
+///
+/// The same map the turn loop enforces, so a caller of `--json` sees what the
+/// session may do without re-deriving it from mode and allow-list.
+fn capabilities_json(mode: Mode, writes: WriteAccess, allow: &AllowList) -> serde_json::Value {
+    let matrix = niki_policy::capability_matrix(mode, writes, allow);
+    let mut value = serde_json::Map::new();
+    for class in niki_policy::ActionClass::all() {
+        value.insert(
+            class.label().to_owned(),
+            serde_json::Value::from(matrix[class].label()),
+        );
+    }
+    serde_json::Value::Object(value)
 }
 
 /// The process exit code for a finished turn.

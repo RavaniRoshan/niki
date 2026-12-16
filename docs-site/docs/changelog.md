@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 8eb14dc2dcd9b9806e5be6ec6d7e3f7e745e366e0c2c65a5f7c4720cfe8651cc
+  source-sha256: e7bcd3cc522a37bb7e1790445874ed60254d5ec642bb7e36801cfe6f72a3d72e
 -->
 # Changelog
 
@@ -95,6 +95,18 @@ The product is a single Rust binary, distributed as one archive per platform.
   `context:` notice, and later requests are shrunk against it before they are
   sent, so a cap below the published figure costs one refusal instead of one
   per long turn.
+
+### Changed
+
+- Permissions have one tested meaning across entry points. A capability
+  matrix in the policy crate states, per action class (reads, edits,
+  commands, network, integrations, questions), what each approval mode and
+  `--read-only` grant; the turn loop derives both tool discovery and the
+  invocation gate from it, so a tool the policy refuses (`--read-only`'s
+  file mutators) is not advertised to the model and cannot run. The
+  full-screen status card shows the row, and `niki -n --output-format json`
+  reports a `capabilities` object; restrictions survive model switches,
+  forks and resume because every rebuild re-applies the same session parts.
 
 ### Fixed
 
