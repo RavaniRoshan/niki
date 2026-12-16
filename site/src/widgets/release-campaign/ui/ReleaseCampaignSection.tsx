@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, Flag, GitCompare, ShieldCheck, Terminal } from 'lucide-react';
 import { BTN, GridBand, SectionEyebrow } from '../../../shared';
+import { ReleaseCampaignStage } from './ReleaseCampaignStage';
 
 const DOCS_URL = 'https://niki-docs.vercel.app';
 
@@ -29,20 +30,6 @@ const RELEASE_CARDS = [
     title: 'Review upgrades',
     body: 'Resizable panes and an activity dock, inspector tabs with split diffs and in-place search, concurrent /side sessions, clickable transcript paths, in-memory recall and niki mcp add/list/remove.',
   },
-];
-
-const TERMINAL_LINES = [
-  { tone: 'prompt', text: '/goal make the parser reject duplicate keys' },
-  { tone: 'plain', text: 'C1: a duplicate key test exists and passes' },
-  { tone: 'plain', text: 'C2: cargo test passes' },
-  { tone: 'gap', text: '' },
-  { tone: 'accent', text: 'goal g1: make the parser reject duplicate keys — C1: a duplicate key test exists and passes; C2: cargo test passes' },
-  { tone: 'muted', text: 'unmet: C1, C2' },
-  { tone: 'gap', text: '' },
-  { tone: 'prompt', text: '/goal' },
-  { tone: 'plain', text: 'goal g1: make the parser reject duplicate keys' },
-  { tone: 'muted', text: '  C1: a duplicate key test exists and passes (reported met)' },
-  { tone: 'muted', text: '  C2: cargo test passes (unmet)' },
 ];
 
 export function ReleaseCampaignSection() {
@@ -86,44 +73,8 @@ export function ReleaseCampaignSection() {
           </div>
         </div>
 
-        <div className="lg:col-span-5 px-5 sm:px-8 lg:px-10 py-10 lg:py-14 flex items-center">
-          <div className="w-full border border-grid bg-[#06070a] rounded-[2px] overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-grid px-3 py-2">
-              <span className="h-2 w-2 rounded-full bg-chart-2/80" aria-hidden="true" />
-              <span className="h-2 w-2 rounded-full bg-muted-foreground/40" aria-hidden="true" />
-              <span className="h-2 w-2 rounded-full bg-muted-foreground/40" aria-hidden="true" />
-              <span className="ml-2 font-tech text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-                niki
-              </span>
-            </div>
-            <div className="space-y-1 px-3 py-3 font-mono text-[11.5px] leading-relaxed">
-              {TERMINAL_LINES.map((line, index) => (
-                <div
-                  key={index}
-                  className={
-                    line.tone === 'prompt'
-                      ? 'text-foreground'
-                      : line.tone === 'accent'
-                        ? 'text-chart-2'
-                        : line.tone === 'muted'
-                          ? 'text-muted-foreground'
-                          : 'text-foreground/80'
-                  }
-                >
-                  {line.tone === 'prompt' ? (
-                    <>
-                      <span className="text-chart-2">&gt; </span>
-                      {line.text}
-                    </>
-                  ) : line.text ? (
-                    line.text
-                  ) : (
-                    '\u00a0'
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+        <div className="lg:col-span-5 px-0 sm:px-8 lg:px-6 xl:px-8 py-6 sm:py-10 lg:py-10 xl:py-14 flex items-center">
+          <ReleaseCampaignStage />
         </div>
       </div>
 
