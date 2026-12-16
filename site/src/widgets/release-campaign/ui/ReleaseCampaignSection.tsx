@@ -60,12 +60,12 @@ export function ReleaseCampaignSection() {
             a second look — always behind a visible token allowance.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-2.5">
-            <a href={`${DOCS_URL}/duo`} className={`${BTN.base} ${BTN.primary}`}>
-              Read the Duo guide
+            <a href="/duo" className={`${BTN.base} ${BTN.primary}`}>
+              Explore Niki Duo
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
-            <a href={`${DOCS_URL}/beta`} className={`${BTN.base} ${BTN.secondary}`}>
-              Beta builds
+            <a href={`${DOCS_URL}/duo`} className={`${BTN.base} ${BTN.secondary}`}>
+              Read the Duo guide
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
             <a href="/changelog#v2-11-0-beta-1" className={`${BTN.base} ${BTN.ghost}`}>

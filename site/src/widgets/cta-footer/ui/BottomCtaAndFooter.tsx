@@ -15,7 +15,7 @@ interface BottomCtaAndFooterProps {
 const FOOTER_SECTIONS: StubLink[] = [
   { label: 'Overview', href: '#hero' },
   { label: 'Core Surface', href: '#bento-features' },
-  { label: 'Niki Duo Beta', href: '#duo' },
+  { label: 'Niki Duo Beta', href: '/duo' },
   { label: 'Parallax Craft', href: '#parallax-story' },
   { label: 'Orbital Dial', href: '#lifecycle' },
   { label: 'Benchmarks', href: '#benchmarks' },

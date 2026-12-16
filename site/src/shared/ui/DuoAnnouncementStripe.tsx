@@ -1,13 +1,11 @@
 import React from 'react';
 import { ArrowUpRight } from 'lucide-react';
 
-const DOCS_URL = 'https://niki-docs.vercel.app';
-
 function StripeBody() {
   return (
     <>
       <a
-        href="/#duo"
+        href="/duo"
         className="group inline-flex min-w-0 items-center gap-2 rounded-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <svg
@@ -34,11 +32,11 @@ function StripeBody() {
       </a>
 
       <a
-        href={`${DOCS_URL}/duo`}
+        href="/duo"
         className="inline-flex shrink-0 items-center gap-1 rounded-[2px] font-tech text-[11px] font-medium tracking-[0.08em] uppercase text-foreground hover:text-chart-1 dark:hover:text-chart-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="hidden sm:inline">Read the Duo guide</span>
-        <span className="sm:hidden">Duo guide</span>
+        <span className="hidden sm:inline">Explore Niki Duo</span>
+        <span className="sm:hidden">Explore Duo</span>
         <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
       </a>
     </>

@@ -1,8 +1,8 @@
 // Per-route HTML for the single-page app.
 //
 // Vercel serves a static file before it applies the SPA rewrite, so writing
-// `dist/download/index.html` and `dist/changelog/index.html` gives each route
-// its own title, description, canonical and social card without a framework.
+// `dist/download/index.html`, `dist/changelog/index.html` and `dist/duo/index.html`
+// give each route its own title, description, canonical and social card without a framework.
 // The head is rebuilt from the markers `index.html` already carries.
 
 import fs from 'node:fs';
@@ -52,6 +52,14 @@ const ROUTES = [
       'Every Niki Agent release, newest first, with what changed in each one. Generated from the repository changelog.',
     changefreq: 'weekly',
     priority: '0.7',
+  },
+  {
+    path: '/duo',
+    title: 'Niki Duo beta — two lanes, one terminal, goals that finish themselves',
+    description:
+      'Niki Duo pairs a goal loop that keeps starting turns until every criterion holds with an experimental read-only planning lane, typed peer messages and a visible token allowance.',
+    changefreq: 'weekly',
+    priority: '0.9',
   },
 ];
 

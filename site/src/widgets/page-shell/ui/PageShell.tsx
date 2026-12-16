@@ -52,6 +52,9 @@ export function PageShell({ children, title, description }: PageShellProps) {
             <a href="/" className={`${BTN.base} ${BTN.ghost}`}>
               Product
             </a>
+            <a href="/duo" className={`${BTN.base} ${BTN.ghost}`}>
+              Niki Duo
+            </a>
             <a href="/download" className={`${BTN.base} ${BTN.ghost}`}>
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               Download
@@ -87,6 +90,9 @@ export function PageShell({ children, title, description }: PageShellProps) {
             Niki Agent · one binary, no runtime
           </p>
           <nav className="flex flex-wrap items-center gap-4 text-[12px] text-muted-foreground" aria-label="Footer">
+            <a href="/duo" className="hover:text-foreground">
+              Niki Duo
+            </a>
             <a href="/download" className="hover:text-foreground">
               Download
             </a>

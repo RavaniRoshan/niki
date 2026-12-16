@@ -2,6 +2,7 @@ import React from 'react';
 import { LandingPage } from '../pages/landing';
 import { DownloadPage } from '../pages/download';
 import { ChangelogPage } from '../pages/changelog';
+import { DuoPage } from '../pages/duo';
 
 function currentPath(): string {
   if (typeof window === 'undefined') return '/';
@@ -17,6 +18,9 @@ export function App() {
   }
   if (path === '/changelog') {
     return <ChangelogPage />;
+  }
+  if (path === '/duo') {
+    return <DuoPage />;
   }
   return <LandingPage />;
 }

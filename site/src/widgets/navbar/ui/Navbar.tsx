@@ -343,7 +343,7 @@ export function Navbar({
                 Docs
               </button>
               <a
-                href="#duo"
+                href="/duo"
                 onClick={() => setOpenMenu(null)}
                 onMouseEnter={() => setOpenMenu(null)}
                 className={`${BTN.base} ${BTN.ghost}`}
@@ -882,7 +882,7 @@ export function Navbar({
               </a>
             ))}
             <a
-              href="#duo"
+              href="/duo"
               onClick={() => setMobileOpen(false)}
               className="col-span-2 border-r border-b border-grid bg-card/70 p-3 hover:bg-muted"
             >
