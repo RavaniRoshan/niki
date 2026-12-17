@@ -17,10 +17,10 @@ One native binary, eleven providers, sessions on your disk.
 </div>
 
 <div align="center">
-  <img src="intro.gif" width="1000" alt="A Niki Agent turn in the terminal: asked to add rate-limit headers and tests to the API client, Niki reads and searches the client, headers, and retry code, hits a failing Bash test for a missing Retry-After header, edits the source, reruns the tests (3 passed, then 14 passed), checks formatting, and closes with a settled ledger — done, 14 tests passed, 3 files changed, 0 failed.">
+  <img src="intro.gif" width="1000" alt="A Niki Agent turn in the terminal: asked to add rate-limit headers and tests to the API client, Niki reads and searches the client, headers, and retry code while the phased-star busy row pulses beside a short activity label and clock, hits a failing Bash test for a missing Retry-After header, edits the source, reruns the tests (3 passed, then 14 passed), checks formatting, and closes with a settled ledger — done, 14 tests passed, 3 files changed, 0 failed. The footer shows the branch and effort high.">
 </div>
 
-<p align="center"><sub>The whole turn, played back: read and search before edit, the failing test, the fix, the passing run, one closing line. A scripted look at Niki's Guarded Auto terminal interface, with a step counter in the title bar and the branch bar below.</sub></p>
+<p align="center"><sub>The whole turn, played back: read and search before edit, the failing test, the fix, the passing run, one closing line. A scripted look at Niki's Guarded Auto terminal interface: the phased-star busy row names what it is doing in two or three words with a live clock, the title bar carries the step counter, and the footer shows the branch and reasoning-effort level.</sub></p>
 
 ## What it is
 
