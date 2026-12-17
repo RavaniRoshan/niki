@@ -159,11 +159,39 @@ jobs:
       - name: Install published v2.9.0 with the canonical installer
         if: matrix.platform != 'windows'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           prefix="$RUNNER_TEMP/fieldkit/niki-r01"
-          NIKI_VERSION=2.9.0 NIKI_PREFIX="$prefix" bash "$RUNNER_TEMP/fieldkit/install.sh" 2>&1 \
-            | tee "$RUNNER_TEMP/fieldkit/install.log"
+          # Shared runner egress can hit GitHub's anonymous API rate limit.
+          # Wrap curl so only api.github.com requests carry the read token.
+          wrap="$RUNNER_TEMP/curlwrap"
+          mkdir -p "$wrap"
+          cat > "$wrap/curl" <<'WRAP'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for argument in "$@"; do
+            case "$argument" in
+              https://api.github.com/*)
+                exec /usr/bin/curl -H "Authorization: Bearer ${GH_TOKEN}" "$@"
+                ;;
+            esac
+          done
+          exec /usr/bin/curl "$@"
+          WRAP
+          chmod +x "$wrap/curl"
+          installed=0
+          for attempt in 1 2 3; do
+            if PATH="$wrap:$PATH" NIKI_VERSION=2.9.0 NIKI_PREFIX="$prefix" \
+              bash "$RUNNER_TEMP/fieldkit/install.sh" 2>&1 \
+              | tee "$RUNNER_TEMP/fieldkit/install.log"; then
+              installed=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 10)); fi
+          done
+          test "$installed" = 1
           "$prefix/bin/niki" --version | tee "$RUNNER_TEMP/fieldkit/installed-version.txt"
           test "$(cat "$RUNNER_TEMP/fieldkit/installed-version.txt")" = "niki 2.9.0"
           if command -v sha256sum >/dev/null 2>&1; then
@@ -189,13 +217,32 @@ jobs:
       - name: Install published v2.9.0 with the canonical installer (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'fieldkit'
           $prefix = Join-Path $dir 'niki-r01'
           $log = Join-Path $dir 'install.log'
-          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'install.ps1') -Version '2.9.0' -Prefix $prefix 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) { throw "installer failed with exit code $LASTEXITCODE" }
+          $wrapper = Join-Path $dir 'install-with-auth.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          function Invoke-RestMethod {
+            param([Parameter(Mandatory = $true)][string] $Uri)
+            Microsoft.PowerShell.Utility\Invoke-RestMethod -Uri $Uri -Headers @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              'User-Agent' = 'niki-fieldkit'
+            }
+          }
+          & (Join-Path $env:RUNNER_TEMP 'fieldkit/install.ps1') -Version '2.9.0' -Prefix (Join-Path $env:RUNNER_TEMP 'fieldkit/niki-r01')
+          '@ | Set-Content -Path $wrapper -Encoding UTF8
+          $installed = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $wrapper 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -eq 0) { $installed = $true; break }
+            if ($attempt -lt 3) { Start-Sleep -Seconds ($attempt * 10) }
+          }
+          if (-not $installed) { throw 'canonical installer failed after 3 attempts' }
           $installed = Join-Path $prefix 'bin\niki.exe'
           & $installed --version | Tee-Object -FilePath (Join-Path $dir 'installed-version.txt')
           if ($LASTEXITCODE -ne 0) { throw "installed niki --version failed with exit code $LASTEXITCODE" }
