@@ -17,10 +17,10 @@ One native binary, eleven providers, sessions on your disk.
 </div>
 
 <div align="center">
-  <img src="intro.gif" width="1000" alt="A Niki Agent turn in the terminal: the prompt asks for an underline on the active nav link and then the header tests; Niki reads src/components/header.tsx, stops at an approval card for the edit because the path sits outside the workspace, makes the change, runs the header tests, reports 3 passed in 1.8s, and closes with one line — done, 4s, 1 file changed, 3 tool calls">
+  <img src="intro.gif" width="1000" alt="A Niki Agent turn in the terminal: asked to add rate-limit headers and tests to the API client, Niki reads and searches the client, headers, and retry code, hits a failing Bash test for a missing Retry-After header, edits the source, reruns the tests (3 passed, then 14 passed), checks formatting, and closes with a settled ledger — done, 14 tests passed, 3 files changed, 0 failed.">
 </div>
 
-<p align="center"><sub>The whole turn, played back: read before write, the approval card, the edit, the tests, one closing line. The screen is Niki's own interface; the beats are scripted so a single loop carries the story. The card in the middle is the approval gate.</sub></p>
+<p align="center"><sub>The whole turn, played back: read and search before edit, the failing test, the fix, the passing run, one closing line. A scripted look at Niki's Guarded Auto terminal interface, with a step counter in the title bar and the branch bar below.</sub></p>
 
 ## What it is
 
