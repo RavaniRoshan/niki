@@ -323,6 +323,30 @@ impl Processes {
         }
     }
 
+    /// Ask every running background process to end.
+    ///
+    /// Returns how many were still running and signalled. Used when the
+    /// screen closes or receives a hangup: background children lead their own
+    /// process groups, so a terminal hangup alone would leave them behind.
+    pub fn stop_all(&self) -> usize {
+        let mut inner = self.inner.lock().expect("process registry");
+        let mut stopped = 0usize;
+        for entry in &mut inner.entries {
+            refresh(entry);
+            if entry.state != ProcessState::Running {
+                continue;
+            }
+            if let Some(pid) = entry.pid {
+                niki_exec::kill_tree(pid);
+            }
+            if let Some(child) = entry.child.as_mut() {
+                let _ = child.start_kill();
+            }
+            stopped += 1;
+        }
+        stopped
+    }
+
     /// How many processes the session has started, finished ones included.
     #[must_use]
     pub fn len(&self) -> usize {

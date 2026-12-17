@@ -4,6 +4,8 @@
 //! one or more `input_json_delta` frames that carry pieces of the argument
 //! object, so the adapter buffers fragments the same way the OpenAI one does.
 
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use serde_json::{Value, json};
@@ -25,6 +27,7 @@ pub struct AnthropicProvider {
     api_key: String,
     client: reqwest::Client,
     retry: RetryPolicy,
+    inactivity: Duration,
 }
 
 impl AnthropicProvider {
@@ -47,7 +50,16 @@ impl AnthropicProvider {
             base_url: base_url.into(),
             api_key: api_key.into(),
             retry,
+            inactivity: sse::STREAM_INACTIVITY_TIMEOUT,
         })
+    }
+
+    /// Replace how long the client waits for the next chunk of a response
+    /// stream before treating it as stalled.
+    #[must_use]
+    pub fn with_inactivity_timeout(mut self, inactivity: Duration) -> Self {
+        self.inactivity = inactivity;
+        self
     }
 
     /// Build a client from a `[providers.<name>]` block.
@@ -223,6 +235,7 @@ impl Provider for AnthropicProvider {
         let name = self.name.clone();
         let retry = self.retry;
         let model = request.model.clone();
+        let inactivity = self.inactivity;
 
         let response = async move {
             sse::send_with_retries(name.as_str(), &model, retry, move || {
@@ -242,9 +255,12 @@ impl Provider for AnthropicProvider {
             match response {
                 Ok(response) => {
                     let mut state = ParseState::default();
-                    sse::stream_events(parse_name.clone(), response, move |event| {
-                        state.parse(&parse_name, event)
-                    })
+                    sse::stream_events_with_timeout(
+                        parse_name.clone(),
+                        response,
+                        move |event| state.parse(&parse_name, event),
+                        inactivity,
+                    )
                 }
                 Err(e) => {
                     let stream: BoxStream<'static, Result<StreamEvent, ProviderError>> =

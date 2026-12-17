@@ -8,22 +8,25 @@ Niki Duo is the goal-driven work surface in the 2.11 beta: a bounded goal that
 keeps itself moving (`/goal`), and an experimental pair of lanes (`/duo`) that
 puts a read-only planner beside the coder.
 
-This page describes what the beta actually does. The Duo control surface, the
-planner role, the decision policy and the optional decision model are present
-and tested against scripted fixtures; the live second worker that runs planner
-turns is the next step. Until it lands, `/planner` work runs inside the goal
-loop as the coder, and sending to `@planner` prints a notice.
+This page describes what the beta actually does. With `[duo].enabled = true` in
+`config.toml`, `/duo <outcome>` starts a second, read-only planner worker
+beside the coder; both workers draw from one shared token ledger, the optional
+decision router is called for bounded low-risk judgments when
+`[duo.decision].enabled = true`, and `/duo pause`, `/duo resume` and
+`/duo recap` work on the live pair. With `[duo].enabled = false` (the default),
+the same command runs the goal in the coder lane alone and says so in the
+warning.
 
 ## What is in this beta
 
 | Surface | Status in 2.11.0-beta.1 |
 | --- | --- |
 | `/goal <outcome>` | Runs in the app: parses criteria, reports `unmet:`, continues on its own, stops after two failed turns, persists in the session store |
-| `/duo <outcome>` | Control surface: shows the experimental warning with the token allowance, starts the goal with the planner lane enabled, reports status, and handles `sleep`, `wake`, `stop`, `solo` |
-| `@planner` / `@coder` | Composer prefix selects the target and keeps a separate draft per target; `Alt+X` or `/duo target coder\|planner` switches the active recipient; sending to `@planner` while the worker is not running answers with a notice instead of steering the coder |
-| Planner worker | The role, read-only tool registry, decision policy and typed peer envelopes are implemented and unit-tested; the second worker that runs planner turns is not wired into the app yet |
-| `[duo]` bounds | Parsed and validated at startup; the `/duo` warning names `max_total_tokens` and `max_planner_tokens`; enforcement during turns arrives with the second worker |
-| `[duo.decision]` router | Policy, structured-output validation, cache, usage accounting and fallback are implemented and tested; the app validates the config block and does not yet call the router from the turn loop |
+| `/duo <outcome>` | Control surface: shows the experimental warning with the token allowance, starts the goal with the planner lane enabled, reports status, and handles `sleep`, `wake`, `pause`, `resume`, `stop`, `solo`, `recap` and `answer` |
+| `@planner` / `@coder` | Composer prefix selects the target and keeps a separate draft per target; `Alt+X` or `/duo target coder\|planner` switches the active recipient; a message for a sleeping or unavailable planner stays in the composer with a notice |
+| Planner worker | A separate read-only worker runs planner turns when `[duo].enabled = true`: its own history and model, the evidence tool registry, sleep/wake state, typed peer messages and decisions |
+| `[duo]` bounds | Enforced by one shared admission ledger for the coder, planner, retries and router calls: every request reserves before it is sent and settles reported usage; missing usage keeps the reservation and is shown as uncertain |
+| `[duo.decision]` router | Off by default; when enabled with a validated model, the supervisor routes bounded low-risk judgments (such as deduplicating planner findings) through the validated, cached router inside the shared allowance and falls back on refusal or failure |
 
 `/duo` is enabled per session by typing `/duo <outcome>`; `[duo].enabled` is
 `false` by default and does not start anything on its own.
@@ -74,28 +77,40 @@ a goal.
 ## The Duo terminal
 
 `/duo <outcome>` takes the same criteria syntax as `/goal`. It shows an
-experimental warning first, then starts the goal with the planner lane enabled:
+experimental warning first, then starts the goal with the planner lane enabled.
+With `[duo].enabled = true` the warning names the live planner and both workers
+start:
 
 ```text
 Duo is experimental. Two lanes can use substantially more tokens: the planner
-is designed to read project context and work ahead while the coder runs, under
-the same providers. This run has a 100000-token allowance, including up to
-25000 for planning. Online research is off. Billing can differ from these
-estimates. The live planner worker is not running in this beta.
+reads project context in parallel with the coder, under the same providers.
+This run has a 100000-token allowance, including up to 25000 for planning.
+Online research is off. Billing can differ from these estimates.
 ```
 
+With `[duo].enabled = false` the warning adds that the live planner worker is
+off in this session and the goal runs in the coder lane alone.
+
 The two numbers come from `[duo].max_total_tokens` and
-`[duo].max_planner_tokens`. They are configured bounds shown in the warning;
-live second-worker enforcement is not wired in this beta.
+`[duo].max_planner_tokens`, and `[duo].verification_reserve` keeps capacity for
+final checks and the joint report. The shared ledger enforces them at every
+request: the coder and planner reserve estimated input plus maximum output
+before sending, settle reported usage afterwards, stop dispatching when the
+allowance or the planner share is exhausted, and keep the verification reserve
+reachable only by a verification role. A request whose provider reports no
+usage keeps its full reservation as conservative spend, and `/duo recap` shows
+the uncertainty.
 
 | Command | Effect |
 | --- | --- |
-| `/duo` | Shows the planner lane state honestly (unavailable with no goal, asleep with its reason, or idle because the live worker is not running in this beta) and the active goal with its unmet count |
-| `/duo <outcome>` | Warns, then starts a goal with the planner lane enabled |
-| `/duo sleep` | Puts the planner to sleep until an explicit `/duo wake` |
-| `/duo wake` | Wakes the planner |
+| `/duo` | Shows real lane state (unavailable with no goal, asleep with its reason, working, idle or failed) and the active goal with its unmet count |
+| `/duo <outcome>` | Warns, then starts the goal with the planner lane enabled; starts the live planner when `[duo].enabled = true` |
+| `/duo sleep` | Puts the planner to sleep until an explicit `/duo wake`; stops a planner turn in flight and drops queued planner prompts |
+| `/duo wake` | Wakes the planner; reattaches or restarts the planner worker and sends a fresh planning prompt when a goal is active |
+| `/duo pause`, `/duo resume` | With the live worker, pause stops new planner work and keeps queued work dropped until resume; resume wakes the planner and sends a fresh planning prompt |
 | `/duo stop`, `/duo solo` | Stops the planner and closes the goal |
-| `/duo pause`, `/duo resume` | Not available in this beta; the notice says they arrive with the second worker lane |
+| `/duo recap` | A local, model-free summary of the goal, decisions and their sources, last check and evidence, actual spend with uncertainty, and unfinished planner state |
+| `/duo answer <id>` | Records your answer to a decision so a later peer proposal cannot replace your choice |
 
 ### Composer targets
 
@@ -104,13 +119,18 @@ only at the start of the message; the same text later in the message, or an
 email address, stays ordinary text.
 
 - `@coder <text>` strips the token and sends the message to the coder lane.
-- `@planner <text>` strips the token and routes it to the planner. While the
-  planner lane is not running, the composer answers with a notice and does not
-  send the text as a coder turn; the unsent text stays in the composer.
+- `@planner <text>` strips the token and routes it to the live planner worker.
+  When the planner is asleep or unavailable, the composer answers with a notice
+  and keeps the unsent text; it never sends the note to the coder lane.
 - `Alt+X` (the `target` action) or `/duo target coder|planner` switches the
   active recipient without losing either draft. The composer rule ends with the
   active `@coder` or `@planner` marker at every width.
 - Each target keeps its own draft and cursor across switches and resizes.
+
+While a turn is running, `Alt+Enter` or `Ctrl+Enter` steers the active
+recipient. Where the terminal consumes those chords, `/steer <text>` is the
+discoverable fallback; `/steer @planner <text>` steers the planner lane when it
+is awake.
 
 ## Planner role and decisions
 
@@ -131,15 +151,18 @@ Decisions carry a class and an authorized default:
 | `routine`, `meaningful`, `architecture` | The reversible default may apply and is recorded with source `auto_default` |
 | `authority` | Never executes without a real answer; a notice with the rationale and change window publishes before the first affected commitment |
 
-An answered decision never uses the default. Decision sources are `user`,
-`repository_contract` and `auto_default`; notices record the decision id, title,
-rationale, default line and change window.
+A decision notice publishes before the step that depends on it, naming the
+decision id, title, rationale, default line and change window. An answered
+decision never uses the default, and a late peer proposal cannot replace the
+person's choice. Decision sources are `user`, `repository_contract` and
+`auto_default`.
 
 Peer messages travel as typed, attributed envelopes — `work.propose`, `peer.ask`,
 `peer.reply`, `decision.notice` and `evidence.add` — delivered once per event id
 and rendered at the recipient's next request boundary as a marked block, never
-as a user turn. The planner sleeps after two idle turns; a manual sleep persists
-until an explicit wake; a sleeping lane makes zero model calls by state.
+as a user turn. The planner sleeps after two empty planning turns, wakes once on
+fresh relevant evidence, and a manual sleep persists until an explicit wake. A
+sleeping lane makes zero model calls by state.
 
 ## Decision models: `[duo.decision]`
 
@@ -166,9 +189,9 @@ allowed_tasks = ["deduplicate", "rank_evidence", "classify_question", "route"]
 | `max_calls_per_goal` | `12` | Decision requests allowed per goal |
 | `max_total_tokens` | `5000` | Tokens reserved inside the shared allowance |
 
-A disabled route needs no model reference. Enabling it without a model, naming
-an unknown model, or using an invalid value is refused when the config is read,
-with an error naming the field.
+A disabled route needs no model reference and makes zero helper calls. Enabling
+it without a model, naming an unknown model, or using an invalid value is
+refused when the config is read, with an error naming the field.
 
 The router is stateless and tool-free: it sends only sanitized candidate, label
 and evidence ids, validates every structured reply against the request
@@ -176,13 +199,17 @@ and evidence ids, validates every structured reply against the request
 and oversized output), caches by task, input digest, model and policy revision,
 charges calls to the initiating role inside its own allowance, and never routes
 authorization decisions. On abstention, invalid output, a timeout or two
-consecutive failures it disables routing and returns control to the peer.
+consecutive failures it disables routing and returns control to the peer. When
+enabled, the supervisor calls it for low-risk tasks such as deduplicating two
+or more planner findings; the result is advisory, no message is dropped, and no
+permission or mode changes. Every routed call is admitted through the shared
+Duo budget and settles its usage once.
 
 The `[duo]` table also sets the models and bounds:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `false` | Whether configuration permits starting the second worker |
+| `enabled` | `false` | Whether configuration permits starting the live planner worker |
 | `coder_model` | `"inherit"` | Model spec for the coder, or `"inherit"` |
 | `planner_model` | `"inherit"` | Model spec for the planner, or `"inherit"` |
 | `max_total_tokens` | `100000` | Combined token allowance for the run |

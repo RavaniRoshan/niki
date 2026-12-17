@@ -89,6 +89,22 @@ impl App {
                 self.open_status();
                 None
             }
+            SlashCommand::Steer(argument) => {
+                let Some(text) = argument.as_deref() else {
+                    self.transcript.push_notice(
+                        "usage: /steer <text>; Alt+Enter and Ctrl+Enter steer the draft \
+                         where the terminal reports them",
+                    );
+                    return None;
+                };
+                if !self.status.turn.is_busy() {
+                    self.transcript.push_notice(
+                        "no turn is running; /steer needs a turn in flight (press Enter to send now)",
+                    );
+                    return None;
+                }
+                self.steer_text(text, false)
+            }
             SlashCommand::Init => {
                 if self.refuse_while_busy("/init") {
                     return None;
@@ -945,10 +961,14 @@ impl App {
             return;
         }
         for server in &self.mcp {
-            let state = match &server.error {
-                Some(error) => format!("failed: {error}"),
-                None if server.tools == 1 => "1 tool".to_owned(),
-                None => format!("{} tools", server.tools),
+            let state = if server.connecting {
+                "connecting".to_owned()
+            } else {
+                match &server.error {
+                    Some(error) => format!("failed: {error}"),
+                    None if server.tools == 1 => "1 tool".to_owned(),
+                    None => format!("{} tools", server.tools),
+                }
             };
             self.transcript
                 .push_notice(format!("{}  {}  {state}", server.name, server.transport));

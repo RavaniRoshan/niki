@@ -18,6 +18,19 @@ use crate::error::ProviderError;
 use crate::retry::{self, Failure};
 use crate::{RetryPolicy, StreamEvent};
 
+/// Longest wait for the next bytes of a response stream before it is treated
+/// as stalled. Heartbeat frames are bytes too, so a healthy slow stream that
+/// sends them stays open.
+pub const STREAM_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn human_wait(wait: Duration) -> String {
+    if wait.as_secs() >= 1 {
+        format!("{}s", wait.as_secs())
+    } else {
+        format!("{}ms", wait.as_millis())
+    }
+}
+
 /// One `event:`/`data:` pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -157,6 +170,8 @@ struct Pump {
     done: bool,
     /// Whether the parser produced a finish reason before the socket closed.
     finished: bool,
+    /// Longest wait for the next chunk before the stream is called stalled.
+    inactivity: Duration,
 }
 
 /// Read `response` as SSE, mapping each complete frame with `parse`.
@@ -165,10 +180,15 @@ struct Pump {
 /// [`StreamEvent::Done`] marks a finish reason. A body that ends without
 /// either is a truncated response, not a completed turn, so it ends with
 /// [`ProviderError::Stream`].
-pub(crate) fn stream_events<P>(
+///
+/// Every chunk from the socket resets the inactivity wait, including SSE
+/// comment heartbeats that produce no event. A stream silent for `inactivity`
+/// ends with a retryable [`ProviderError::Stream`].
+pub(crate) fn stream_events_with_timeout<P>(
     provider: impl Into<String>,
     response: Response,
     parse: P,
+    inactivity: Duration,
 ) -> BoxStream<'static, Result<StreamEvent, ProviderError>>
 where
     P: FnMut(SseEvent) -> Result<Vec<StreamEvent>, ProviderError> + Send + 'static,
@@ -185,6 +205,7 @@ where
         pending: std::collections::VecDeque::new(),
         done: false,
         finished: false,
+        inactivity,
     };
     Box::pin(futures_util::stream::unfold(
         Some(pump),
@@ -229,9 +250,24 @@ where
                 if !pump.pending.is_empty() {
                     continue;
                 }
-                match pump.body.next().await {
-                    Some(Ok(chunk)) => pump.decoder.push(&String::from_utf8_lossy(&chunk)),
-                    Some(Err(e)) => {
+                let next = tokio::time::timeout(pump.inactivity, pump.body.next()).await;
+                match next {
+                    Err(_) => {
+                        pump.done = true;
+                        return Some((
+                            Err(ProviderError::Stream {
+                                provider: pump.provider.clone(),
+                                message: format!(
+                                    "the response stream was silent for {}",
+                                    human_wait(pump.inactivity)
+                                ),
+                                retryable: true,
+                            }),
+                            Some(pump),
+                        ));
+                    }
+                    Ok(Some(Ok(chunk))) => pump.decoder.push(&String::from_utf8_lossy(&chunk)),
+                    Ok(Some(Err(e))) => {
                         pump.done = true;
                         return Some((
                             Err(ProviderError::Transport {
@@ -241,7 +277,7 @@ where
                             Some(pump),
                         ));
                     }
-                    None => {
+                    Ok(None) => {
                         pump.done = true;
                         if pump.finished {
                             return None;

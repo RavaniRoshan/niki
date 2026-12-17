@@ -13,6 +13,7 @@
 mod app;
 mod arguments;
 pub mod attach;
+pub mod budget;
 pub mod change;
 pub mod checks;
 pub mod clipboard;
@@ -44,10 +45,13 @@ pub use checks::{CheckExit, CheckRecord, TreeState};
 pub use completion::{Completion, MAX_COMPLETIONS};
 pub use composer::Composer;
 pub use history::History;
+pub use niki_goal::decision_model;
 pub use niki_tui_modals::{
     Modal, ModelPicker, Outcome, QuestionModal, QuestionReply, ThreadEntry, ThreadPicker,
 };
-pub use run::{SessionFactory, SessionSeed, SessionSupervisor, run, run_supervised};
+pub use run::{
+    HostEvent, Routed, SessionFactory, SessionSeed, SessionSupervisor, run, run_supervised,
+};
 pub use scroll::Scroll;
 pub use status::{Status, TurnResult, TurnState, TurnSummary};
 pub use status_script::StatusScript;

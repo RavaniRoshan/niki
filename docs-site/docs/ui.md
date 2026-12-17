@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: f585e2863d3460b46d9ffef778514ce15ea79f81c2acc74ec071d585b9b6f492
+  source-sha256: 3f16e7a8cdca3087f732c3767fa4fec43094833706a0ab78cc0b1fe27c029d93
 -->
 # Niki Agent — the interface
 
@@ -129,7 +129,8 @@ are safe to run while a turn is working.
 
 `/tour` covers the composer and `/` completion, `F5` for the workspace and `F6`
 for focus, `/park` and `/drafts` for text that has to wait, `F4` and `F3` for the change view and its scope, `F8` and `F9` for
-pinning and attaching a hunk, `Alt+Enter` to steer the running turn, and `F11`,
+pinning and attaching a hunk, `Alt+Enter` to steer the running turn (`/steer`
+when the chord is unavailable), and `F11`,
 `F12` and `Ctrl+X` for checks, processes and stopping one. `/whats-new` names
 the workspace, live hunk review, honest checks, `/review`, `/preview` and the
 draft shelf, and points at `CHANGELOG.md` for the full record.
@@ -323,7 +324,8 @@ visible, `stale` refuses to attach, and `gone` reports the path. A review
 comment is never silently retargeted. `F9` writes the hunk into the draft as
 `[path:start-end  owner]` followed by its `-`/`+` lines, so a correction typed
 after it reaches the model with the exact evidence it names. `Enter` queues the
-draft for the next turn; `Alt+Enter` steers the turn that is already running.
+draft for the next turn; `Alt+Enter` steers the turn that is already running,
+and `/steer <text>` does the same when the terminal consumes the chord.
 
 ## File inspector
 

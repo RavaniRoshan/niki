@@ -15,9 +15,10 @@ mod sessions;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
 use niki_agent::{
     Agent, AgentConfig, AgentEvent, AllowList, CancelHandle, Mode, RunOutcome, WriteAccess,
 };
@@ -25,19 +26,20 @@ use niki_config::instructions::Instructions;
 use niki_config::trust::{ProjectTrust, TrustStore};
 use niki_config::{Config, McpTransport, Protocol, config_home};
 use niki_hooks::{Event, HookRunner, Hooks, Loaded, Notify};
-use niki_mcp::ToolBridge;
+use niki_mcp::{ToolBridge, ToolSet};
 use niki_provider::{
-    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy, StopKind,
-    StopReason,
+    AnthropicProvider, ChatRequest, Image, MAX_IMAGES, Message, OpenAiProvider, Provider,
+    RetryPolicy, StopKind, StopReason, StreamEvent,
 };
 use niki_render::DiffTheme;
 use niki_session::{SessionId, SessionStore};
 use niki_skills::SkillCatalog;
 use niki_subagents::{GRAPH_TOOL_NAME, SubagentTool, TOOL_NAME};
 use niki_tools::{Registry, ToolContext};
+use niki_tui_live::decision_model::{DecisionError, DecisionModel, DecisionRequest};
 use niki_tui_live::{
-    App, McpServerInfo, ModelPicker, SessionFactory, SessionInfo, SessionParts, SessionSeed,
-    SessionSupervisor, WorkerHandle, diff_source, run_supervised,
+    App, HostEvent, McpServerInfo, ModelPicker, SessionFactory, SessionInfo, SessionParts,
+    SessionSeed, SessionSupervisor, WorkerHandle, diff_source, run_supervised,
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, palette_or_default};
 use serde_json::json;
@@ -907,11 +909,38 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         .build()
         .context("start the async runtime")?;
 
-    let (mcp_tools, mcp_errors) = runtime.block_on(niki_mcp::load(&config.mcp_servers));
-    for error in &mcp_errors {
-        eprintln!("niki: warning: {}", sanitize_terminal(&error.to_string()));
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        niki_mcp::startup_timeout(),
+        runtime.handle(),
+    );
+    let mcp_tools = loading.tools();
+    let total_servers = config.mcp_servers.len();
+    let mut settled = 0usize;
+    let grace = std::time::Instant::now();
+    while settled < total_servers && grace.elapsed() < std::time::Duration::from_millis(100) {
+        match loading.try_recv() {
+            Ok(update) => {
+                settled += 1;
+                if let Some(error) = &update.error {
+                    eprintln!("niki: warning: {}", sanitize_terminal(&error.to_string()));
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+        }
     }
-    let mcp_tools = Arc::new(mcp_tools);
+    if settled < total_servers {
+        std::thread::spawn(move || {
+            while let Ok(update) = loading.recv() {
+                if let Some(error) = &update.error {
+                    eprintln!("niki: warning: {}", sanitize_terminal(&error.to_string()));
+                }
+            }
+        });
+    }
     let hooks = load_hooks(&root, &config_home());
 
     let Resumed {
@@ -931,10 +960,10 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         hooks: Arc::clone(&hooks),
         cancel: cancel.clone(),
     };
-    let subagent = delegation.tool(&ctx, Arc::clone(&mcp_tools));
+    let subagent = delegation.tool(&ctx, mcp_tools.clone());
     let notify = notifier(config);
     let mut agent = Agent::new(provider, ctx, settings)
-        .with_registry(tool_registry(mcp_tools.as_slice(), Some(subagent)))
+        .with_registry(tool_registry(&mcp_tools.snapshot(), Some(subagent)))
         .with_policy(mode, allow)
         .with_writes(writes)
         .with_hooks(hooks)
@@ -1613,19 +1642,64 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         .enable_all()
         .build()
         .context("start the async runtime")?;
-    let mcp_tools = Arc::new(load_mcp(&runtime, &config, &mut app));
-    let tool_names = {
-        let mut names = tool_registry(mcp_tools.as_slice(), None)
-            .names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        names.push(TOOL_NAME.to_owned());
-        names.push(GRAPH_TOOL_NAME.to_owned());
-        names.sort_unstable();
-        names
-    };
-    app.set_tools(tool_names.clone());
+    let has_mcp = !config.mcp_servers.is_empty();
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        niki_mcp::startup_timeout(),
+        runtime.handle(),
+    );
+    let mcp_tools = loading.tools();
+    let mcp_catalog = Arc::new(Mutex::new(connecting_mcp_catalog(&config)));
+    app.set_mcp(
+        mcp_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    );
+    app.set_tools(current_tool_names(&mcp_tools));
+    let (host_sender, host_receiver) = std::sync::mpsc::channel();
+    if has_mcp {
+        let catalog = Arc::clone(&mcp_catalog);
+        let tools = mcp_tools.clone();
+        std::thread::spawn(move || {
+            while let Ok(update) = loading.recv() {
+                let notice = update.error.as_ref().map(ToString::to_string);
+                let info = {
+                    let mut catalog = catalog
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let transport = catalog
+                        .iter()
+                        .find(|server| server.name == update.server)
+                        .map(|server| server.transport.clone())
+                        .unwrap_or_default();
+                    let info = McpServerInfo {
+                        name: update.server.clone(),
+                        transport,
+                        tools: update.tools.len(),
+                        error: notice.clone(),
+                        connecting: false,
+                    };
+                    if let Some(slot) = catalog.iter_mut().find(|server| server.name == info.name) {
+                        *slot = info.clone();
+                    } else {
+                        catalog.push(info.clone());
+                    }
+                    info
+                };
+                let event = HostEvent::McpServer {
+                    info,
+                    tools: current_tool_names(&tools),
+                    notice,
+                };
+                if host_sender.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+    } else {
+        drop(loading);
+    }
 
     let notify = notifier(&config);
     let take_config = options.config.clone();
@@ -1657,7 +1731,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         writes,
         mode_cap,
         hooks: Arc::clone(&hooks),
-        tools: Arc::clone(&mcp_tools),
+        tools: mcp_tools.clone(),
         forced: forced_execution,
         notify: notify.clone(),
         max_steps,
@@ -1674,8 +1748,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         handle: runtime.handle().clone(),
         home: config_home(),
         execution,
-        tool_names: tool_names.clone(),
-        mcp_catalog: app.mcp_servers().to_vec(),
+        mcp_catalog: Arc::clone(&mcp_catalog),
         take_program: std::env::current_exe().ok(),
         take_config: take_config.clone(),
         take_allow: take_allow.clone(),
@@ -1706,13 +1779,11 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         });
     }
 
-    run_supervised(SessionSupervisor::new(
-        app,
-        worker,
-        Some(Arc::new(factory)),
-        max_live,
-    ))
-    .context("run the full-screen app")
+    let mut supervisor = SessionSupervisor::new(app, worker, Some(Arc::new(factory)), max_live);
+    if has_mcp {
+        supervisor.watch_host(host_receiver);
+    }
+    run_supervised(supervisor).context("run the full-screen app")
 }
 
 /// Serve the Agent Client Protocol on stdin/stdout.
@@ -1756,15 +1827,23 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
         .build()
         .context("start the async runtime")?;
 
-    let (mcp_tools, mcp_errors) = runtime.block_on(niki_mcp::load(&config.mcp_servers));
-    for error in &mcp_errors {
-        eprintln!("niki: warning: {}", sanitize_terminal(&error.to_string()));
-    }
-    let mcp_tools = Arc::new(mcp_tools);
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        niki_mcp::startup_timeout(),
+        runtime.handle(),
+    );
+    let mcp_tools = loading.tools();
+    std::thread::spawn(move || {
+        while let Ok(update) = loading.recv() {
+            if let Some(error) = &update.error {
+                eprintln!("niki: warning: {}", sanitize_terminal(&error.to_string()));
+            }
+        }
+    });
 
     let build_config = config;
     let notify = notifier(&build_config);
-    let factory_tools = Arc::clone(&mcp_tools);
+    let factory_tools = mcp_tools.clone();
     let factory = Box::new(
         move |seed: niki_acp::SessionSeed| -> Result<Agent, String> {
             let (provider_name, model) = split_spec(&spec).map_err(|error| format!("{error:#}"))?;
@@ -1799,10 +1878,10 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 hooks: Arc::clone(&hooks),
                 cancel: seed.cancel.clone(),
             };
-            let subagent = delegation.tool(&ctx, Arc::clone(&factory_tools));
+            let subagent = delegation.tool(&ctx, factory_tools.clone());
             let session_id = seed.session_id.clone();
             let mut agent = Agent::new(provider, ctx, settings)
-                .with_registry(tool_registry(factory_tools.as_slice(), Some(subagent)))
+                .with_registry(tool_registry(&factory_tools.snapshot(), Some(subagent)))
                 .with_policy(seed.mode, allow.clone())
                 .with_writes(seed.writes)
                 .with_hooks(hooks)
@@ -1871,32 +1950,33 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// Connect every configured MCP server before the screen takes the terminal.
-///
-/// A server that fails is a warning line in the transcript, not a failed
-/// startup: the session keeps the tools of every server that did answer. The
-/// runtime is handed to the worker afterwards, because the connections belong
-/// to it.
-fn load_mcp(runtime: &tokio::runtime::Runtime, config: &Config, app: &mut App) -> Vec<ToolBridge> {
-    let (tools, errors) = runtime.block_on(niki_mcp::load(&config.mcp_servers));
-    for error in &errors {
-        app.transcript.push_notice(format!("warning: {error}"));
-    }
-    let catalog = config
+/// The initial catalog for the screen: every configured server is shown
+/// connecting until its background handshake settles.
+fn connecting_mcp_catalog(config: &Config) -> Vec<McpServerInfo> {
+    config
         .mcp_servers
         .iter()
         .map(|(name, server)| McpServerInfo {
             name: name.clone(),
             transport: describe_transport(&server.transport),
-            tools: tools.iter().filter(|tool| tool.server() == name).count(),
-            error: errors
-                .iter()
-                .find(|error| error.server() == name)
-                .map(ToString::to_string),
+            tools: 0,
+            error: None,
+            connecting: true,
         })
-        .collect();
-    app.set_mcp(catalog);
-    tools
+        .collect()
+}
+
+/// The tool names the screen offers: built-ins plus every MCP tool ready now.
+fn current_tool_names(tools: &ToolSet) -> Vec<String> {
+    let mut names = tool_registry(&tools.snapshot(), None)
+        .names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    names.push(TOOL_NAME.to_owned());
+    names.push(GRAPH_TOOL_NAME.to_owned());
+    names.sort_unstable();
+    names
 }
 
 /// One line naming where an MCP server runs.
@@ -1922,7 +2002,7 @@ struct Delegation {
 impl Delegation {
     /// Build the `task` tool. Each call builds a fresh provider, agent and
     /// registry, so a child never inherits the parent's conversation.
-    fn tool(&self, ctx: &ToolContext, tools: Arc<Vec<ToolBridge>>) -> SubagentTool {
+    fn tool(&self, ctx: &ToolContext, tools: ToolSet) -> SubagentTool {
         let config = self.config.clone();
         let spec = self.spec.clone();
         let system = self.system.clone();
@@ -1932,7 +2012,7 @@ impl Delegation {
         let hooks = Arc::clone(&self.hooks);
         let ctx = ctx.clone();
         SubagentTool::new(
-            move || tool_registry(tools.as_slice(), None),
+            move || tool_registry(&tools.snapshot(), None),
             move |registry, steps| {
                 let (provider_name, model) =
                     split_spec(&spec).map_err(|error| format!("{error:#}"))?;
@@ -1973,7 +2053,7 @@ struct LiveBuildEnv {
     writes: WriteAccess,
     mode_cap: Option<Mode>,
     hooks: Arc<dyn HookRunner>,
-    tools: Arc<Vec<ToolBridge>>,
+    tools: ToolSet,
     forced: Option<niki_exec::Profile>,
     notify: Option<Arc<Notify>>,
     max_steps: u32,
@@ -2013,9 +2093,9 @@ impl LiveBuildEnv {
         let ctx = ToolContext::new(cwd)
             .map_err(|error| error.to_string())?
             .with_profile(self.forced.unwrap_or(live.execution));
-        let subagent = delegation.tool(&ctx, Arc::clone(&self.tools));
+        let subagent = delegation.tool(&ctx, self.tools.clone());
         let mut agent = Agent::new(provider, ctx.clone(), settings)
-            .with_registry(tool_registry(self.tools.as_slice(), Some(subagent)))
+            .with_registry(tool_registry(&self.tools.snapshot(), Some(subagent)))
             .with_policy(parts.mode, self.allow.clone())
             .with_writes(self.writes)
             .with_hooks(Arc::clone(&self.hooks))
@@ -2031,6 +2111,85 @@ impl LiveBuildEnv {
     }
 }
 
+impl LiveBuildEnv {
+    /// Build the read-only Planner peer: evidence tools only, guarded Auto,
+    /// write access denied, and no hooks, delegation or MCP bridges.
+    fn planner_agent(&self, parts: SessionParts, cwd: &Path) -> std::result::Result<Agent, String> {
+        if parts.model.trim().is_empty() {
+            return Err(no_model_message(&self.config_path));
+        }
+        let live = live_config(&self.config_path, &self.config);
+        let (provider_name, model) =
+            split_spec(&parts.model).map_err(|error| format!("{error:#}"))?;
+        let provider =
+            build_provider(&live, provider_name).map_err(|error| format!("{error:#}"))?;
+        let settings = AgentConfig {
+            model: model.to_owned(),
+            system: niki_agent::planner_system(),
+            max_steps: self.max_steps,
+            ..AgentConfig::default()
+        };
+        let ctx = ToolContext::new(cwd)
+            .map_err(|error| error.to_string())?
+            .with_profile(self.forced.unwrap_or(live.execution));
+        let mut registry = tool_registry(&self.tools.snapshot(), None);
+        registry.retain_only(niki_agent::PLANNER_TOOLS);
+        Ok(Agent::new(provider, ctx, settings)
+            .with_registry(registry)
+            .with_policy(niki_agent::planner_mode(), self.allow.clone())
+            .with_writes(WriteAccess::Deny)
+            .with_cancel(parts.cancel)
+            .with_planner_role())
+    }
+}
+
+/// One stateless, tool-free decision call over a configured provider.
+struct ProviderDecisionModel {
+    provider: Box<dyn Provider>,
+    model: String,
+    timeout: std::time::Duration,
+    max_tokens: u32,
+}
+
+impl DecisionModel for ProviderDecisionModel {
+    fn respond(&mut self, request: &DecisionRequest) -> Result<String, DecisionError> {
+        let payload = serde_json::to_string(request)
+            .map_err(|error| DecisionError::Malformed(error.to_string()))?;
+        let chat = ChatRequest {
+            model: self.model.clone(),
+            system: "You answer one bounded routing question. Reply with only the JSON decision reply or abstain; no commentary.".to_owned(),
+            messages: vec![Message::user(payload)],
+            tools: Vec::new(),
+            max_tokens: self.max_tokens,
+        };
+        let mut stream = self.provider.stream(chat);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| DecisionError::Unavailable(error.to_string()))?;
+        let timeout = self.timeout;
+        runtime.block_on(async move {
+            let run = async {
+                let mut text = String::new();
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(StreamEvent::TextDelta(delta)) => text.push_str(&delta),
+                        Ok(StreamEvent::Done(_)) => break,
+                        Ok(_) => {}
+                        Err(error) => {
+                            return Err(DecisionError::Unavailable(error.to_string()));
+                        }
+                    }
+                }
+                Ok(text)
+            };
+            tokio::time::timeout(timeout, run)
+                .await
+                .map_err(|_| DecisionError::Timeout)?
+        })
+    }
+}
+
 /// The supervisor's factory: a fully wired view and worker per live session.
 struct LiveFactory {
     env: Arc<LiveBuildEnv>,
@@ -2038,8 +2197,7 @@ struct LiveFactory {
     handle: tokio::runtime::Handle,
     home: PathBuf,
     execution: niki_exec::Profile,
-    tool_names: Vec<String>,
-    mcp_catalog: Vec<McpServerInfo>,
+    mcp_catalog: Arc<Mutex<Vec<McpServerInfo>>>,
     take_program: Option<PathBuf>,
     take_config: Option<PathBuf>,
     take_allow: Option<String>,
@@ -2088,8 +2246,13 @@ impl SessionFactory for LiveFactory {
             config.effects.shimmer,
             config.effects.title,
         ));
-        app.set_tools(self.tool_names.clone());
-        app.set_mcp(self.mcp_catalog.clone());
+        app.set_tools(current_tool_names(&self.env.tools));
+        app.set_mcp(
+            self.mcp_catalog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        );
         {
             let compose = Arc::clone(&self.env.system);
             app.set_system_refresh(move || compose());
@@ -2130,6 +2293,44 @@ impl SessionFactory for LiveFactory {
         );
         app.set_processes(worker.processes());
         (app, worker)
+    }
+
+    fn create_planner(&self, seed: SessionSeed, model: String) -> Option<WorkerHandle> {
+        let env = Arc::clone(&self.env);
+        let cwd = seed.cwd.clone();
+        let provider = {
+            let provider = Arc::clone(&self.provider);
+            move |spec: &str| provider(spec)
+        };
+        Some(WorkerHandle::spawn_with_handle_and_provider(
+            &model,
+            niki_agent::planner_mode(),
+            self.handle.clone(),
+            move |parts| env.planner_agent(parts, &cwd),
+            provider,
+        ))
+    }
+
+    fn decision_model(
+        &self,
+        config: &niki_config::DecisionConfig,
+    ) -> Option<Box<dyn DecisionModel + Send>> {
+        if !config.enabled {
+            return None;
+        }
+        let spec = config.model.as_deref()?.trim();
+        if spec.is_empty() {
+            return None;
+        }
+        let live = live_config(&self.env.config_path, &self.env.config);
+        let (provider_name, model) = split_spec(spec).ok()?;
+        let provider = build_provider(&live, provider_name).ok()?;
+        Some(Box::new(ProviderDecisionModel {
+            provider,
+            model: model.to_owned(),
+            timeout: std::time::Duration::from_millis(config.timeout_ms),
+            max_tokens: config.max_output_tokens,
+        }))
     }
 }
 
@@ -3572,7 +3773,7 @@ mod tests {
 
     #[test]
     fn a_broken_mcp_server_is_a_warning_and_the_session_still_starts() {
-        use niki_tui_live::{RowKind, TurnState};
+        use niki_tui_live::TurnState;
 
         let config = Config::from_str(
             r#"
@@ -3584,7 +3785,8 @@ command = "/nonexistent/niki-mcp-startup"
 "#,
         )
         .expect("config");
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_all()
             .build()
             .expect("runtime");
@@ -3594,24 +3796,58 @@ command = "/nonexistent/niki-mcp-startup"
             cwd: PathBuf::from("/work"),
         });
 
-        let tools = load_mcp(&runtime, &config, &mut app);
-
-        assert!(tools.is_empty(), "neither server can start");
-        assert_eq!(app.status.turn, TurnState::Idle);
-        let notices: Vec<&str> = app
-            .transcript
-            .rows()
-            .iter()
-            .filter(|row| row.kind == RowKind::Notice)
-            .map(|row| row.text.as_str())
-            .collect();
-        assert_eq!(notices.len(), 2, "{notices:?}");
-        assert!(notices[0].contains("also_broken"), "{}", notices[0]);
-        assert!(notices[1].contains("broken"), "{}", notices[1]);
+        let initial = connecting_mcp_catalog(&config);
+        assert_eq!(initial.len(), 2);
         assert!(
-            notices.iter().all(|notice| notice.starts_with("warning: ")),
-            "{notices:?}"
+            initial.iter().all(|server| server.connecting),
+            "{initial:?}"
         );
+        app.set_mcp(initial);
+
+        let loading = niki_mcp::start_load(
+            &config.mcp_servers,
+            niki_mcp::startup_timeout(),
+            runtime.handle(),
+        );
+        let tools = loading.tools();
+        assert!(tools.snapshot().is_empty(), "neither server can start");
+        assert_eq!(app.status.turn, TurnState::Idle);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut errors = Vec::new();
+        while errors.len() < 2 && std::time::Instant::now() < deadline {
+            match loading.try_recv() {
+                Ok(update) => {
+                    if let Some(error) = update.error {
+                        let text = error.to_string();
+                        app.update_mcp_server(McpServerInfo {
+                            name: update.server,
+                            transport: String::new(),
+                            tools: 0,
+                            error: Some(text.clone()),
+                            connecting: false,
+                        });
+                        errors.push(text);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("also_broken")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("broken")),
+            "{errors:?}"
+        );
+        let catalog = app.mcp_servers();
+        assert!(catalog.iter().all(|server| !server.connecting));
+        assert!(catalog.iter().all(|server| server.error.is_some()));
     }
 
     #[test]

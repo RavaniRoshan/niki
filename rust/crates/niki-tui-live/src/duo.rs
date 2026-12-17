@@ -15,8 +15,8 @@ use std::path::Path;
 
 use niki_agent::RunOutcome;
 use niki_goal::{
-    DecisionLog, EvidenceState, FAILURE_LIMIT, GoalProgress, GoalSpec, Next, StopReason, TurnKind,
-    TurnResult, parse_unmet,
+    Decision, DecisionClass, DecisionLog, DecisionNotice, DecisionSource, EvidenceState,
+    FAILURE_LIMIT, GoalProgress, GoalSpec, Next, StopReason, TurnKind, TurnResult, parse_unmet,
 };
 use niki_provider::StopKind;
 use niki_session::SessionId;
@@ -171,6 +171,144 @@ impl PeerInbox {
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }
+}
+
+/// One parsed planner reply: typed peer messages and decisions to record.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PlannerOutput {
+    /// Messages addressed to the coder, in reply order.
+    pub messages: Vec<PeerMessage>,
+    /// Decisions published with the resulting notices.
+    pub decisions: Vec<Decision>,
+    /// Notices derived from those decisions, one per decision.
+    pub notices: Vec<DecisionNotice>,
+}
+
+impl PlannerOutput {
+    /// Whether the turn produced any finding.
+    #[must_use]
+    pub fn produced(&self) -> bool {
+        !self.messages.is_empty() || !self.notices.is_empty()
+    }
+}
+
+/// Parse one bounded planner reply into typed messages.
+///
+/// Lines are the contract the planner system prompt names:
+/// `EVIDENCE <text>`, `PROPOSE <text>`, `ASK <text>`, `REPLY <text>` and
+/// `DECISION <class> | <id> | <recommendation> | <rationale> | <default>`.
+/// Any other text (including `NONE`) is ignored, so a planner that has
+/// nothing to report produces no messages and the lane can go to sleep.
+#[must_use]
+pub fn parse_planner_output(goal_id: &str, rev: u32, turn: u64, text: &str) -> PlannerOutput {
+    let mut output = PlannerOutput::default();
+    let mut sequence = 0u64;
+    enum Field {
+        Evidence,
+        Propose,
+        Ask,
+        Reply,
+    }
+    for raw in text.lines() {
+        let line = raw.trim();
+        let typed = [
+            ("EVIDENCE ", Field::Evidence),
+            ("PROPOSE ", Field::Propose),
+            ("ASK ", Field::Ask),
+            ("REPLY ", Field::Reply),
+        ]
+        .into_iter()
+        .find_map(|(prefix, field)| {
+            line.strip_prefix(prefix)
+                .map(str::trim)
+                .filter(|body| !body.is_empty())
+                .map(|body| (field, body.to_owned()))
+        });
+        if let Some((field, body)) = typed {
+            sequence += 1;
+            let kind = match field {
+                Field::Evidence => PeerKind::EvidenceDelta,
+                Field::Propose => PeerKind::WorkPropose,
+                Field::Ask => PeerKind::PeerAsk,
+                Field::Reply => PeerKind::PeerReply,
+            };
+            output.messages.push(PeerMessage {
+                event_id: format!("p:{goal_id}:r{rev}:t{turn}:{sequence}"),
+                from: PeerRole::Planner,
+                to: PeerRole::Coder,
+                kind,
+                text: body,
+            });
+        }
+        if let Some(rest) = line.strip_prefix("DECISION ") {
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let class = match parts[0].to_ascii_lowercase().as_str() {
+                "routine" => DecisionClass::Routine,
+                "meaningful" => DecisionClass::Meaningful,
+                "architecture" => DecisionClass::Architecture,
+                "authority" => DecisionClass::Authority,
+                _ => continue,
+            };
+            let id = parts[1];
+            if id.is_empty() {
+                continue;
+            }
+            let recommendation = parts[2];
+            let rationale = parts[3];
+            let default = parts.get(4).copied().filter(|text| !text.is_empty());
+            let decision = Decision::new(
+                id,
+                rationale,
+                class,
+                default.map(str::to_owned),
+                recommendation,
+            );
+            output.notices.push(DecisionNotice::of(&decision));
+            output.decisions.push(decision);
+            sequence += 1;
+            output.messages.push(PeerMessage {
+                event_id: format!("p:{goal_id}:r{rev}:t{turn}:{sequence}"),
+                from: PeerRole::Planner,
+                to: PeerRole::Coder,
+                kind: PeerKind::DecisionNotice,
+                text: format!(
+                    "{} ({}) · {} · default: {}",
+                    recommendation,
+                    class.label(),
+                    rationale,
+                    default.unwrap_or("none — holds for authority")
+                ),
+            });
+        }
+    }
+    output
+}
+
+/// The prompt a live planner turn carries for one goal revision.
+///
+/// It names the read-only ceiling, the bounded reply markers, and the goal so
+/// the planner investigates the same criteria the coder works toward.
+#[must_use]
+pub fn planner_turn_prompt(goal_id: &str, rev: u32, spec: &GoalSpec) -> String {
+    let mut prompt = String::from(
+        "Investigate the goal below and publish only what changes the coder's next step. \
+         You are read-only: use read_file, list_dir, grep and glob; never write, run shell \
+         or reach the web. Reply in these markers, one per line, and nothing else when there \
+         is nothing useful to add:\n\
+         EVIDENCE <one short fact with file path>\n\
+         PROPOSE <one bounded work proposal>\n\
+         ASK <one missing fact>\n\
+         REPLY <one answer to the coder>\n\
+         DECISION <routine|meaningful|architecture|authority> | <id> | <recommendation> | <rationale> | <default>\n",
+    );
+    prompt.push_str(&format!("\nGoal {goal_id} rev {rev}: {}\n", spec.outcome));
+    for criterion in &spec.criteria {
+        prompt.push_str(&format!("- {}: {}\n", criterion.id, criterion.text));
+    }
+    prompt
 }
 
 /// Build the request-boundary block a lane's next prompt carries.
@@ -397,6 +535,16 @@ pub struct PlannerLane {
     idle_turns: u32,
     /// The goal's outcome and criteria the planner investigates for.
     goal: Option<GoalSpec>,
+    /// Whether a live planner worker is attached to this lane.
+    live: bool,
+    /// Whether that worker is running a planner turn right now.
+    working: bool,
+    /// The last planner failure, when one happened.
+    last_error: Option<String>,
+    /// How many planner turns have been dispatched for this lane.
+    turns: u64,
+    /// Where each decision's current choice came from.
+    sources: BTreeMap<String, DecisionSource>,
 }
 
 impl PlannerLane {
@@ -408,7 +556,93 @@ impl PlannerLane {
             sleep: None,
             idle_turns: 0,
             goal,
+            live: false,
+            working: false,
+            last_error: None,
+            turns: 0,
+            sources: BTreeMap::new(),
         }
+    }
+
+    /// Attach or detach the live planner worker.
+    pub fn set_live(&mut self, live: bool) {
+        self.live = live;
+        if !live {
+            self.working = false;
+        }
+    }
+
+    /// Whether a live planner worker is attached.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    /// Mark the planner worker busy or idle.
+    pub fn set_working(&mut self, working: bool) {
+        self.working = working;
+    }
+
+    /// Whether a planner turn is running.
+    #[must_use]
+    pub fn is_working(&self) -> bool {
+        self.working
+    }
+
+    /// Record or clear the planner worker's failure.
+    pub fn set_error(&mut self, error: Option<String>) {
+        self.last_error = error;
+    }
+
+    /// The planner worker's last failure.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Replace the goal spec the planner investigates for.
+    pub fn set_goal(&mut self, goal: Option<GoalSpec>) {
+        self.goal = goal;
+    }
+
+    /// Count and return the next planner turn id.
+    pub fn next_turn(&mut self) -> u64 {
+        self.turns = self.turns.saturating_add(1);
+        self.turns
+    }
+
+    /// Planner turns dispatched so far.
+    #[must_use]
+    pub fn turns(&self) -> u64 {
+        self.turns
+    }
+
+    /// Record a decision with the source of its choice, when silence may
+    /// execute it; an authority decision stays held with no source applied.
+    pub fn record_decision(&mut self, decision: Decision, source: Option<DecisionSource>) {
+        let id = decision.id.clone();
+        self.decisions.record(decision);
+        if let Some(source) = source {
+            self.sources.insert(id, source);
+        }
+    }
+
+    /// Mark a decision answered by the person; the answer wins over later
+    /// peer proposals.
+    pub fn answer_decision(&mut self, id: &str) {
+        self.decisions.answer(id);
+        self.sources.insert(id.to_owned(), DecisionSource::User);
+    }
+
+    /// The source recorded for a decision, when known.
+    #[must_use]
+    pub fn decision_source(&self, id: &str) -> Option<DecisionSource> {
+        self.sources.get(id).copied()
+    }
+
+    /// Reset idle counters and state for a fresh goal.
+    pub fn reset_for_goal(&mut self, goal: Option<GoalSpec>) {
+        *self = Self::new(goal);
     }
 
     /// Whether the planner may take a model call right now.

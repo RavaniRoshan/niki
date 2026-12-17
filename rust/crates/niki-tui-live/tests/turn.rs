@@ -3232,3 +3232,78 @@ fn write_access_set_before_the_first_build_applies_to_the_built_agent() {
     pump(&mut app, &mut worker);
     assert!(!workspace.path().join("blocked.txt").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_signal_shutdown_cancels_a_running_tool_and_ends_its_process_group() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"sleep 30 & echo $! > child.pid; wait"}"#,
+        ),
+        text_turn("done"),
+    ])));
+    let build_turns = Arc::clone(&turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut worker = WorkerHandle::spawn_with("mock:mock-model", Mode::Yolo, move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_turns),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut app = app_in(workspace.path(), Mode::Yolo);
+    send(&mut app, &mut worker, "run the long tool");
+    let mut supervisor = SessionSupervisor::new(app, worker, None, 1);
+
+    let pid_file = workspace.path().join("child.pid");
+    let pid = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the tool never started its child"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let alive = |pid: u32| {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    assert!(alive(pid), "the tool's child is running");
+
+    supervisor.shutdown_for_signal(Duration::from_secs(2));
+
+    assert!(!supervisor.active_worker().is_running());
+    let gone = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if !alive(pid) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert!(gone, "the signal shutdown left the tool's child running");
+}

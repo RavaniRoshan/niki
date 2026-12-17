@@ -46,6 +46,7 @@
 
 #![forbid(unsafe_code)]
 
+mod admission;
 mod approval;
 pub mod archive;
 mod cancel;
@@ -58,6 +59,7 @@ pub mod planner;
 mod steering;
 mod turn;
 
+pub use admission::RequestAdmission;
 pub use approval::{Approval, ApprovalAction, ApprovalRequest, Approver};
 pub use archive::{Archive, RECALL_TOOL, RecallTool};
 pub use cancel::CancelHandle;

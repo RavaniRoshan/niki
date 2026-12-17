@@ -6,11 +6,13 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use niki_agent::{Agent, AgentConfig, AgentEvent, AllowList, Approval, ApprovalRequest, Approver};
+use niki_agent::{
+    Agent, AgentConfig, AgentEvent, AllowList, Approval, ApprovalRequest, Approver, CancelHandle,
+};
 use niki_config::Config;
 use niki_mcp::load;
 use niki_policy::Mode;
@@ -275,4 +277,173 @@ fn the_worker_registers_a_configured_tool_and_asks_the_screen() {
         .expect("the tool result row");
     assert_eq!(result.title.as_deref(), Some("mcp__fixture__echo"));
     assert_eq!(result.text, "through the screen");
+}
+
+async fn wait_for_update(loading: &niki_mcp::Loading, timeout: Duration) -> niki_mcp::LoadUpdate {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match loading.try_recv() {
+            Ok(update) => return update,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "no MCP update within {timeout:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                panic!("the MCP load ended without an update");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s11_a_slow_namespace_does_not_hold_a_local_read() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(workspace.path().join("notes.txt"), "local ok\n").expect("write");
+    let ready = workspace.path().join("ready");
+    let command = serde_json::to_string(env!("CARGO_BIN_EXE_mcp-fixture")).expect("quote");
+    let ready_literal = serde_json::to_string(ready.to_str().expect("utf8 path")).expect("quote");
+    let config = Config::from_str(&format!(
+        "[mcp_servers.delayed]\ncommand = {command}\n\
+         env = {{ MCP_FIXTURE_STARTUP_DELAY_MS = \"10000\", MCP_FIXTURE_READY_FILE = {ready_literal} }}\n"
+    ))
+    .expect("config");
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        Duration::from_secs(15),
+        &tokio::runtime::Handle::current(),
+    );
+    let tools = loading.tools();
+
+    let provider = Scripted::new(vec![
+        tool_turn("read-1", "read_file", r#"{"file_path":"notes.txt"}"#),
+        text_turn("read it"),
+    ]);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut agent = Agent::new(
+        Box::new(provider),
+        ctx,
+        AgentConfig {
+            model: "test-model".to_owned(),
+            ..AgentConfig::default()
+        },
+    )
+    .with_registry(registry(tools.snapshot()))
+    .with_policy(Mode::Auto, AllowList::parse(""));
+
+    let started = Instant::now();
+    let outcome = agent.run("read notes", &mut |_| {}).await.expect("run");
+    let elapsed = started.elapsed();
+
+    assert_eq!(outcome.tool_calls, 1, "{outcome:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the delayed namespace held a local read for {elapsed:?}"
+    );
+    assert!(
+        !ready.exists(),
+        "the delayed namespace was ready before the local turn finished"
+    );
+    drop(loading);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s11_cancelling_a_slow_mcp_call_is_responsive() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let command = serde_json::to_string(env!("CARGO_BIN_EXE_mcp-fixture")).expect("quote");
+    let config = Config::from_str(&format!(
+        "[mcp_servers.slow]\ncommand = {command}\n\
+         env = {{ MCP_FIXTURE_SLOW_MS = \"10000\" }}\n"
+    ))
+    .expect("config");
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        Duration::from_secs(10),
+        &tokio::runtime::Handle::current(),
+    );
+    let update = wait_for_update(&loading, Duration::from_secs(5)).await;
+    assert!(update.error.is_none(), "{:?}", update.error);
+    let tools = loading.tools();
+    assert!(
+        tools
+            .snapshot()
+            .iter()
+            .any(|tool| tool.name() == "mcp__slow__slow"),
+        "the slow server's tool must be registered before its call"
+    );
+
+    let provider = Scripted::new(vec![
+        tool_turn("slow-1", "mcp__slow__slow", "{}"),
+        text_turn("should not be reached"),
+    ]);
+    let cancel = CancelHandle::new();
+    let canceller = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        })
+    };
+    let approver: Approver =
+        Box::new(|_request: ApprovalRequest| Box::pin(async { Approval::Once }));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut agent = Agent::new(
+        Box::new(provider),
+        ctx,
+        AgentConfig {
+            model: "test-model".to_owned(),
+            ..AgentConfig::default()
+        },
+    )
+    .with_registry(registry(tools.snapshot()))
+    .with_policy(Mode::Manual, AllowList::parse(""))
+    .with_approver(approver)
+    .with_cancel(cancel);
+
+    let started = Instant::now();
+    let outcome = agent.run("call slow", &mut |_| {}).await.expect("run");
+    let elapsed = started.elapsed();
+    canceller.await.expect("canceller");
+
+    assert_eq!(
+        outcome.stop,
+        StopReason::Other("cancelled".to_owned()),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.tool_calls, 0, "the cancelled call never finished");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "cancel waited for the ten-second tool: {elapsed:?}"
+    );
+    drop(loading);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn s11_a_per_server_timeout_bounds_a_delayed_namespace() {
+    let command = serde_json::to_string(env!("CARGO_BIN_EXE_mcp-fixture")).expect("quote");
+    let config = Config::from_str(&format!(
+        "[mcp_servers.delayed]\ncommand = {command}\n\
+         env = {{ MCP_FIXTURE_STARTUP_DELAY_MS = \"10000\" }}\ntimeout = 1\n"
+    ))
+    .expect("config");
+    let started = Instant::now();
+    let loading = niki_mcp::start_load(
+        &config.mcp_servers,
+        Duration::from_secs(30),
+        &tokio::runtime::Handle::current(),
+    );
+    let update = wait_for_update(&loading, Duration::from_secs(4)).await;
+    let elapsed = started.elapsed();
+
+    let error = update.error.expect("the delayed namespace must time out");
+    let text = error.to_string();
+    assert!(text.contains("delayed"), "{text}");
+    assert!(text.contains("1s"), "{text}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the global budget was used instead of the server's deadline: {elapsed:?}"
+    );
+    assert!(loading.tools().snapshot().is_empty());
 }

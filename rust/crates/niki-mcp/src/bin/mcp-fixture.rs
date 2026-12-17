@@ -24,8 +24,14 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
+    let startup_delay = std::env::var("MCP_FIXTURE_STARTUP_DELAY_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_millis);
+    let ready_file = std::env::var_os("MCP_FIXTURE_READY_FILE");
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut initialized = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             return;
@@ -36,7 +42,20 @@ fn main() {
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        let is_initialize = request.get("method").and_then(Value::as_str) == Some("initialize");
+        if is_initialize
+            && !initialized
+            && let Some(delay) = startup_delay
+        {
+            std::thread::sleep(delay);
+        }
         handle(&request, &mut stdout);
+        if is_initialize && !initialized {
+            initialized = true;
+            if let Some(path) = &ready_file {
+                let _ = std::fs::write(path, b"ready\n");
+            }
+        }
     }
 }
 
@@ -69,7 +88,13 @@ fn handle(request: &Value, stdout: &mut impl Write) {
                     return;
                 }
                 "slow" => {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let delay = std::env::var("MCP_FIXTURE_SLOW_MS")
+                        .ok()
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .map_or(std::time::Duration::from_secs(2), |ms| {
+                            std::time::Duration::from_millis(ms)
+                        });
+                    std::thread::sleep(delay);
                     call_reply(id, "slow", false)
                 }
                 "fail" => call_reply(id, "boom", true),

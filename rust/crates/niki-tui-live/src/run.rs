@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use std::io::{self, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -21,13 +22,18 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use niki_agent::{Approval, Message};
+use niki_agent::{Approval, Message, RequestAdmission};
+use niki_goal::decision_model::{
+    DecisionModel, DecisionRequest, DecisionRole, DecisionRouter, DecisionTask, RouteReason,
+    RouteResult,
+};
 use niki_policy::Mode;
+use niki_provider::Usage;
 use niki_tools::{AskAnswer, AskError};
 use niki_tui_modals::QuestionReply;
 use tokio::sync::oneshot;
 
-use crate::app::{App, Command};
+use crate::app::{App, Command, McpServerInfo};
 use crate::clipboard;
 use crate::editor::{self, TempPrompt};
 use crate::history::History;
@@ -51,6 +57,60 @@ const FILE_WAIT: Duration = Duration::from_millis(100);
 const EXIT_RECORD_LINES: usize = 400;
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
 const COMPACT_KEEP_TURNS: usize = 6;
+/// How often a signal-aware event loop wakes to check for a hangup.
+const SIGNAL_WAIT: Duration = Duration::from_millis(100);
+/// How long a signal shutdown waits for cancelled turns to drop their tools.
+const SIGNAL_GRACE: Duration = Duration::from_secs(2);
+
+/// Watch for hangup, termination and interrupt signals on Unix.
+///
+/// The value is zero while running and the signal number once one arrives.
+/// The listener is installed before this returns, so a signal sent right
+/// after startup is handled instead of killing the process mid-frame.
+fn spawn_signal_watcher() -> Arc<AtomicI32> {
+    let flag = Arc::new(AtomicI32::new(0));
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let slot = Arc::clone(&flag);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("niki-signals".to_owned())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    let _ = ready_tx.send(());
+                    return;
+                };
+                runtime.block_on(async move {
+                    let (mut hangup, mut terminate, mut interrupt) = match (
+                        signal(SignalKind::hangup()),
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) {
+                        (Ok(hangup), Ok(terminate), Ok(interrupt)) => {
+                            (hangup, terminate, interrupt)
+                        }
+                        _ => {
+                            let _ = ready_tx.send(());
+                            return;
+                        }
+                    };
+                    let _ = ready_tx.send(());
+                    let number = tokio::select! {
+                        _ = hangup.recv() => 1,
+                        _ = terminate.recv() => 15,
+                        _ = interrupt.recv() => 2,
+                    };
+                    slot.store(number, Ordering::SeqCst);
+                });
+            });
+        let _ = ready_rx.recv_timeout(Duration::from_secs(2));
+    }
+    flag
+}
 
 /// Run the application until the person leaves it.
 ///
@@ -225,6 +285,25 @@ pub trait SessionFactory: Send + Sync {
     /// Create the view and worker for `seed`, already wired to each other
     /// (the view's process registry is the worker's).
     fn create(&self, seed: SessionSeed) -> (App, WorkerHandle);
+
+    /// Create the read-only Planner worker for a live Duo goal.
+    ///
+    /// Returning `None` leaves the coder working alone and visibly reports
+    /// that the second worker is unavailable.
+    fn create_planner(&self, _seed: SessionSeed, _model: String) -> Option<WorkerHandle> {
+        None
+    }
+
+    /// Build the optional decision model for `[duo.decision]`.
+    ///
+    /// The host only calls this when routing is enabled; a disabled router
+    /// must make zero helper calls.
+    fn decision_model(
+        &self,
+        _config: &niki_config::DecisionConfig,
+    ) -> Option<Box<dyn DecisionModel + Send>> {
+        None
+    }
 }
 
 /// One live session under the supervisor: its view, its worker, and the
@@ -243,6 +322,25 @@ struct Supervised {
     /// as well as in the view, so the write gate holds even when a submit
     /// reaches the supervisor without the composer's usual bookkeeping.
     busy: bool,
+    /// The live read-only Planner worker for the active Duo goal, when one is
+    /// attached.
+    planner: Option<PlannerSlot>,
+    /// The optional bounded decision router for the active goal.
+    router: Option<DecisionRouter>,
+}
+
+/// One live Planner worker and the turn it is currently running.
+struct PlannerSlot {
+    worker: WorkerHandle,
+    busy: bool,
+    goal_id: String,
+    rev: u32,
+    turn: u64,
+    /// Wake prompts waiting for the cancelled turn to settle.
+    pending: VecDeque<String>,
+    /// Whether the running turn was cancelled for sleep and its result must
+    /// be discarded when it settles.
+    discard_current: bool,
 }
 
 /// The session supervisor: several live views and workers, one drawn.
@@ -256,6 +354,20 @@ pub struct SessionSupervisor {
     active: usize,
     factory: Option<Arc<dyn SessionFactory>>,
     max_live: usize,
+    host: Option<std::sync::mpsc::Receiver<HostEvent>>,
+}
+
+/// An update from the host that arrives while the screen is already running.
+pub enum HostEvent {
+    /// One configured MCP server finished connecting or failed.
+    McpServer {
+        /// Its state for `/mcp`.
+        info: McpServerInfo,
+        /// Every tool name registered now: built-ins plus ready servers.
+        tools: Vec<String>,
+        /// A warning line for the transcript, when the server failed.
+        notice: Option<String>,
+    },
 }
 
 /// What the run loop itself must do with a routed command.
@@ -289,10 +401,69 @@ impl SessionSupervisor {
                 batch: TextBatcher::new(),
                 held: VecDeque::new(),
                 busy: false,
+                planner: None,
+                router: None,
             }],
             active: 0,
             factory,
             max_live: max_live.clamp(1, 4),
+            host: None,
+        }
+    }
+
+    /// Watch host events delivered while the screen runs, such as MCP
+    /// servers finishing their handshake in the background.
+    pub fn watch_host(&mut self, receiver: std::sync::mpsc::Receiver<HostEvent>) {
+        self.host = Some(receiver);
+    }
+
+    /// Whether a host event channel is still open and worth polling.
+    #[must_use]
+    pub fn watching_host(&self) -> bool {
+        self.host.is_some()
+    }
+
+    /// Apply every host event that has arrived without waiting.
+    fn drain_host(&mut self) -> bool {
+        let Some(receiver) = self.host.take() else {
+            return false;
+        };
+        let mut changed = false;
+        let mut closed = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(event) => {
+                    self.apply_host_event(event);
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        if !closed {
+            self.host = Some(receiver);
+        }
+        changed
+    }
+
+    fn apply_host_event(&mut self, event: HostEvent) {
+        let HostEvent::McpServer {
+            info,
+            tools,
+            notice,
+        } = event;
+        for slot in &mut self.sessions {
+            slot.app.update_mcp_server(info.clone());
+            slot.app.set_tools(tools.clone());
+            if let Some(notice) = &notice {
+                slot.app
+                    .transcript
+                    .push_notice(format!("warning: {notice}"));
+            }
+            slot.worker.refresh_tools();
         }
     }
 
@@ -317,6 +488,405 @@ impl SessionSupervisor {
         slot.busy = false;
         slot.reply = None;
         slot.question_reply = None;
+    }
+
+    /// The active session's live planner worker, when one is attached.
+    #[must_use]
+    pub fn active_planner_worker(&self) -> Option<&WorkerHandle> {
+        self.sessions[self.active]
+            .planner
+            .as_ref()
+            .map(|slot| &slot.worker)
+    }
+
+    /// Whether the active session's planner is running a turn.
+    #[must_use]
+    pub fn planner_busy(&self) -> bool {
+        self.sessions[self.active]
+            .planner
+            .as_ref()
+            .is_some_and(|slot| slot.busy)
+    }
+
+    /// Route one bounded judgment through the active session's optional
+    /// router, charging the shared Duo budget for any real helper call.
+    ///
+    /// A disabled router returns [`RouteResult::Fallback`] with
+    /// `RouteReason::Disabled` and makes zero helper calls. The result never
+    /// changes a permission or mode.
+    pub fn route_decision(&mut self, role: DecisionRole, request: &DecisionRequest) -> RouteResult {
+        let index = self.active;
+        self.route_decision_at(index, role, request)
+    }
+
+    /// Ensure the active session has a router built for its configuration.
+    fn ensure_router(&mut self, index: usize) {
+        if self.sessions[index].router.is_some() {
+            return;
+        }
+        let config = self.sessions[index].app.duo_config().decision;
+        let policy = crate::duo::decision_policy(&config);
+        // A disabled router must never build or call the helper model.
+        let model = if config.enabled {
+            self.factory
+                .as_ref()
+                .and_then(|factory| factory.decision_model(&config))
+        } else {
+            None
+        };
+        self.sessions[index].router = Some(DecisionRouter::new(policy, model));
+    }
+
+    /// Route one request, enforcing admission before a helper call and
+    /// settling the actual router charge once.
+    fn route_decision_at(
+        &mut self,
+        index: usize,
+        role: DecisionRole,
+        request: &DecisionRequest,
+    ) -> RouteResult {
+        if index >= self.sessions.len() {
+            return RouteResult::Fallback(RouteReason::Unavailable);
+        }
+        self.ensure_router(index);
+        let Some(mut router) = self.sessions[index].router.take() else {
+            return RouteResult::Fallback(RouteReason::Unavailable);
+        };
+        let policy = router.policy().clone();
+        if !policy.enabled {
+            let result = router.route(role, request);
+            self.sessions[index].router = Some(router);
+            return result;
+        }
+        let input_tokens = request.estimated_input_tokens();
+        let cheap_fallback = !policy.allows(request.task)
+            || request.authorization
+            || input_tokens > policy.max_input_tokens;
+        if cheap_fallback {
+            let result = router.route(role, request);
+            self.sessions[index].router = Some(router);
+            let trace = describe_route(role, request, &result);
+            self.sessions[index].app.apply_router_trace(trace);
+            return result;
+        }
+        let budget = match self.sessions[index].app.duo_budget_arc() {
+            Some(budget) => budget,
+            None => self.sessions[index].app.start_duo_budget(),
+        };
+        let role_label = format!("decision:{}", role.label());
+        let ticket = budget
+            .admit(
+                &role_label,
+                u64::from(input_tokens),
+                u64::from(policy.max_output_tokens),
+            )
+            .ok();
+        let result = match ticket {
+            Some(ticket) => {
+                let before = router.usage_for(role);
+                let outcome = router.route(role, request);
+                let after = router.usage_for(role);
+                let calls = after.calls.saturating_sub(before.calls);
+                let usage = if calls == 0 {
+                    Usage::default()
+                } else {
+                    Usage {
+                        input_tokens: u64::from(
+                            after.input_tokens.saturating_sub(before.input_tokens),
+                        ),
+                        output_tokens: u64::from(
+                            after.output_tokens.saturating_sub(before.output_tokens),
+                        ),
+                    }
+                };
+                budget.settle(ticket, Some(usage));
+                outcome
+            }
+            None => RouteResult::Fallback(RouteReason::TokenBudgetExhausted),
+        };
+        self.sessions[index].router = Some(router);
+        let trace = describe_route(role, request, &result);
+        self.sessions[index].app.apply_router_trace(trace);
+        result
+    }
+
+    /// Use the optional router for one low-risk task: deduplicating two or
+    /// more planner findings. The result is advisory; the peer keeps the
+    /// decision and no message is dropped by the helper.
+    fn route_planner_messages(&mut self, index: usize, messages: Vec<crate::duo::PeerMessage>) {
+        if messages.len() < 2 {
+            return;
+        }
+        let Some((_goal_id, rev, _)) = self.sessions[index].app.active_goal_record() else {
+            return;
+        };
+        let candidates: Vec<String> = messages
+            .iter()
+            .map(|message| message.event_id.clone())
+            .collect();
+        let mut request = DecisionRequest::new(
+            DecisionTask::Deduplicate,
+            format!("r{rev}"),
+            "merge duplicate planner findings",
+        );
+        request.labels = vec!["duplicate".to_owned(), "distinct".to_owned()];
+        request.evidence = candidates.clone();
+        request.candidates = candidates;
+        let _ = self.route_decision_at(index, DecisionRole::Planner, &request);
+    }
+
+    /// Build a read-only planner worker through the session factory.
+    fn build_planner_worker(&self, index: usize, model: &str) -> Option<WorkerHandle> {
+        let factory = self.factory.as_ref()?.clone();
+        let app = &self.sessions[index].app;
+        if !app.duo_live_enabled() {
+            return None;
+        }
+        let seed = SessionSeed {
+            session_id: None,
+            model: model.to_owned(),
+            mode: niki_agent::planner_mode(),
+            cwd: PathBuf::from(&app.status.cwd),
+            history: Vec::new(),
+            stored: Vec::new(),
+            evidence: None,
+            label: format!("planner ({model})"),
+        };
+        factory.create_planner(seed, model.to_owned())
+    }
+
+    /// Attach a live planner worker to an active Duo goal, when the factory
+    /// offers one. Returns whether a planner is now attached.
+    fn attach_planner(&mut self, index: usize) -> bool {
+        if self.sessions[index].planner.is_some() {
+            return true;
+        }
+        let duo = self.sessions[index].app.duo_config();
+        let coder_model = self.sessions[index].app.status.model.clone();
+        let Some((goal_id, rev, _spec)) = self.sessions[index].app.active_goal_record() else {
+            return false;
+        };
+        let model = if duo.planner_model.trim().is_empty() || duo.planner_model == "inherit" {
+            coder_model
+        } else {
+            duo.planner_model
+        };
+        let Some(worker) = self.build_planner_worker(index, &model) else {
+            return false;
+        };
+        let budget = match self.sessions[index].app.duo_budget_arc() {
+            Some(budget) => budget,
+            None => self.sessions[index].app.start_duo_budget(),
+        };
+        worker.set_admission(budget);
+        let app = &mut self.sessions[index].app;
+        app.planner_restore_goal();
+        app.planner_started(&goal_id, rev);
+        app.planner_set_working(false);
+        self.sessions[index].planner = Some(PlannerSlot {
+            worker,
+            busy: false,
+            goal_id,
+            rev,
+            turn: 0,
+            pending: VecDeque::new(),
+            discard_current: false,
+        });
+        true
+    }
+
+    /// Submit one planner turn, queueing when the planner is busy.
+    fn dispatch_planner_prompt(&mut self, index: usize, prompt: String) -> bool {
+        let busy = match self.sessions[index].planner.as_ref() {
+            Some(slot) => slot.busy,
+            None => return false,
+        };
+        if busy {
+            if let Some(slot) = self.sessions[index].planner.as_mut() {
+                slot.pending.push_back(prompt);
+            }
+            return true;
+        }
+        if self.sessions[index].app.planner_manual_sleep() {
+            return false;
+        }
+        let Some((goal_id, rev, _)) = self.sessions[index].app.active_goal_record() else {
+            return false;
+        };
+        let turn = self.sessions[index].app.planner_begin_turn();
+        let sent = {
+            let Some(slot) = self.sessions[index].planner.as_mut() else {
+                return false;
+            };
+            if slot.worker.alive() {
+                slot.goal_id = goal_id;
+                slot.rev = rev;
+                slot.turn = turn;
+                slot.busy = true;
+                slot.worker.submit(prompt)
+            } else {
+                false
+            }
+        };
+        if sent {
+            self.sessions[index].app.planner_set_working(true);
+        } else if let Some(slot) = self.sessions[index].planner.as_mut() {
+            slot.busy = false;
+        }
+        sent
+    }
+
+    /// Submit a queued wake prompt once the previous turn settled.
+    fn dispatch_pending_planner(&mut self, index: usize) -> bool {
+        if self.sessions[index].app.planner_manual_sleep() {
+            return false;
+        }
+        let next = {
+            let Some(slot) = self.sessions[index].planner.as_mut() else {
+                return false;
+            };
+            if slot.busy || !slot.worker.alive() {
+                return false;
+            }
+            slot.pending.pop_front()
+        };
+        match next {
+            Some(prompt) => self.dispatch_planner_prompt(index, prompt),
+            None => false,
+        }
+    }
+
+    /// Give the planner one turn when it is eligible and idle.
+    fn schedule_planner(&mut self, index: usize) -> bool {
+        if !self.sessions[index].app.duo_live_enabled()
+            || self.sessions[index].app.planner_manual_sleep()
+            || !self.sessions[index].app.planner_eligible()
+            || !self.sessions[index].app.goal_active()
+            || self.sessions[index].planner.is_none()
+        {
+            return false;
+        }
+        let busy = self.sessions[index]
+            .planner
+            .as_ref()
+            .is_some_and(|slot| slot.busy || !slot.pending.is_empty());
+        if busy {
+            return false;
+        }
+        let Some(prompt) = self.sessions[index].app.duo_planner_prompt() else {
+            return false;
+        };
+        self.dispatch_planner_prompt(index, prompt)
+    }
+
+    /// Stop the live planner worker and clear its binding, keeping the
+    /// transcript and decision log.
+    fn stop_planner(&mut self, index: usize) {
+        if let Some(slot) = self.sessions[index].planner.take() {
+            slot.worker.cancel();
+        }
+        self.sessions[index].app.planner_detached();
+    }
+
+    /// Fold events from one session's planner worker.
+    fn drain_planner(&mut self, index: usize) -> bool {
+        let mut changed = false;
+        let mut folded = 0usize;
+        loop {
+            if folded >= 128 {
+                break;
+            }
+            let message = match self.sessions[index].planner.as_mut() {
+                Some(slot) => slot.worker.try_recv(),
+                None => break,
+            };
+            let Some(message) = message else {
+                break;
+            };
+            folded += 1;
+            changed = true;
+            match message {
+                WorkerEvent::Agent(event) => {
+                    self.sessions[index].app.apply_planner_event(event);
+                }
+                WorkerEvent::Finished(result) => {
+                    let manual_sleep = self.sessions[index].app.planner_manual_sleep();
+                    let settled = match self.sessions[index].planner.as_mut() {
+                        Some(slot) => {
+                            let discard = slot.discard_current;
+                            slot.discard_current = false;
+                            slot.busy = false;
+                            Some((discard, slot.goal_id.clone(), slot.rev, slot.turn))
+                        }
+                        None => None,
+                    };
+                    let Some((discard, goal_id, rev, turn)) = settled else {
+                        break;
+                    };
+                    if manual_sleep || discard {
+                        self.sessions[index].app.planner_set_working(false);
+                        let _ = self.dispatch_pending_planner(index);
+                        continue;
+                    }
+                    let block = self.sessions[index]
+                        .app
+                        .finish_planner(result, &goal_id, rev, turn);
+                    let messages = self.sessions[index].app.planner_last_messages().to_vec();
+                    if !messages.is_empty() {
+                        self.route_planner_messages(index, messages.clone());
+                    }
+                    if let Some(block) = block {
+                        self.sessions[index].worker.deliver_peer(block);
+                    }
+                    let failed = self.sessions[index].app.planner_last_error().is_some();
+                    let pending = self.dispatch_pending_planner(index);
+                    if !pending
+                        && !failed
+                        && messages.is_empty()
+                        && self.sessions[index].app.planner_eligible()
+                        && self.sessions[index].app.goal_active()
+                    {
+                        let _ = self.schedule_planner(index);
+                    }
+                }
+                WorkerEvent::Approval { reply, .. } => {
+                    let _ = reply.send(Approval::Deny);
+                    self.sessions[index]
+                        .app
+                        .transcript
+                        .push_notice("planner requested approval; refused by the read-only role");
+                }
+                WorkerEvent::Question { .. }
+                | WorkerEvent::History(_)
+                | WorkerEvent::Context { .. }
+                | WorkerEvent::Audit(_)
+                | WorkerEvent::Compacted { .. }
+                | WorkerEvent::Recap(_)
+                | WorkerEvent::Update(_)
+                | WorkerEvent::Preview(_)
+                | WorkerEvent::Screenshot(_) => {}
+            }
+        }
+        let dead = self.sessions[index]
+            .planner
+            .as_ref()
+            .is_some_and(|slot| slot.busy && !slot.worker.alive());
+        if dead {
+            let settled = self.sessions[index].planner.as_mut().map(|slot| {
+                slot.busy = false;
+                (slot.goal_id.clone(), slot.rev, slot.turn)
+            });
+            if let Some((goal_id, rev, turn)) = settled {
+                let _ = self.sessions[index].app.finish_planner(
+                    Err("the planner worker stopped".to_owned()),
+                    &goal_id,
+                    rev,
+                    turn,
+                );
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// The drawn session's index.
@@ -436,6 +1006,8 @@ impl SessionSupervisor {
             batch: TextBatcher::new(),
             held: VecDeque::new(),
             busy: false,
+            planner: None,
+            router: None,
         });
         self.active = self.sessions.len() - 1;
         true
@@ -505,6 +1077,8 @@ impl SessionSupervisor {
                         batch: TextBatcher::new(),
                         held: VecDeque::new(),
                         busy: false,
+                        planner: None,
+                        router: None,
                     });
                     self.active = self.sessions.len() - 1;
                     return true;
@@ -615,53 +1189,76 @@ impl SessionSupervisor {
     /// session that is not drawn, so the drain can point at it once.
     fn apply_worker_event(&mut self, index: usize, message: WorkerEvent) -> Option<String> {
         let active = self.active;
-        let slot = &mut self.sessions[index];
+        let mut label = None;
         match message {
-            WorkerEvent::Agent(event) => slot.app.apply(event),
+            WorkerEvent::Agent(event) => {
+                let relevant = match &event {
+                    niki_agent::AgentEvent::Mutation(_) => true,
+                    niki_agent::AgentEvent::ToolEnd { name, is_error, .. } => {
+                        !*is_error && matches!(name.as_str(), "shell" | "write_file" | "edit_file")
+                    }
+                    _ => false,
+                };
+                self.sessions[index].app.apply(event);
+                if relevant && self.sessions[index].app.planner_wake_on_evidence() {
+                    let _ = self.schedule_planner(index);
+                }
+            }
             WorkerEvent::Approval { request, reply } => {
-                slot.reply = Some(reply);
-                slot.app.request_approval(request);
+                self.sessions[index].reply = Some(reply);
+                self.sessions[index].app.request_approval(request);
                 if index != active {
-                    return Some(session_label(&slot.app));
+                    label = Some(session_label(&self.sessions[index].app));
                 }
             }
             WorkerEvent::Question { request, reply } => {
-                slot.question_reply = Some(reply);
-                slot.app.request_question(request);
+                self.sessions[index].question_reply = Some(reply);
+                self.sessions[index].app.request_question(request);
                 if index != active {
-                    return Some(session_label(&slot.app));
+                    label = Some(session_label(&self.sessions[index].app));
                 }
             }
             WorkerEvent::Finished(result) => {
-                slot.busy = false;
-                slot.reply = None;
-                slot.question_reply = None;
-                let next = slot.app.finish(result);
+                self.sessions[index].busy = false;
+                self.sessions[index].reply = None;
+                self.sessions[index].question_reply = None;
+                let next = self.sessions[index].app.finish(result);
                 if let Some(command) = next {
-                    // The slot borrow ends with `next`; dispatch needs &mut self.
                     self.dispatch_to(index, command);
                 }
+                if self.sessions[index].planner.is_some() && !self.sessions[index].app.goal_active()
+                {
+                    self.stop_planner(index);
+                } else {
+                    let _ = self.schedule_planner(index);
+                }
             }
-            WorkerEvent::Audit(audit) => slot.app.show_audit(audit),
+            WorkerEvent::Audit(audit) => self.sessions[index].app.show_audit(audit),
             WorkerEvent::Context {
                 report,
                 usage,
                 announce,
             } => {
                 if announce {
-                    slot.app.show_context(report, usage);
+                    self.sessions[index].app.show_context(report, usage);
                 } else {
-                    slot.app.set_context(report, usage);
+                    self.sessions[index].app.set_context(report, usage);
                 }
             }
-            WorkerEvent::Compacted { result, fallback } => slot.app.compacted(result, fallback),
-            WorkerEvent::Recap(result) => slot.app.recapped(result),
-            WorkerEvent::History(messages) => slot.app.keep_history(&messages),
-            WorkerEvent::Update(result) => slot.app.updated(result),
-            WorkerEvent::Preview(result) => slot.app.previewed(result),
-            WorkerEvent::Screenshot(result) => slot.app.previewed_screenshot(result),
+            WorkerEvent::Compacted { result, fallback } => {
+                self.sessions[index].app.compacted(result, fallback);
+            }
+            WorkerEvent::Recap(result) => self.sessions[index].app.recapped(result),
+            WorkerEvent::History(messages) => {
+                self.sessions[index].app.keep_history(&messages);
+            }
+            WorkerEvent::Update(result) => self.sessions[index].app.updated(result),
+            WorkerEvent::Preview(result) => self.sessions[index].app.previewed(result),
+            WorkerEvent::Screenshot(result) => {
+                self.sessions[index].app.previewed_screenshot(result);
+            }
         }
-        None
+        label
     }
 
     /// One fair drain over every worker: a bounded pass per session, text
@@ -705,6 +1302,9 @@ impl SessionSupervisor {
                 let _ = self.sessions[index]
                     .app
                     .finish(Err("the worker stopped; its turn is unfinished".to_owned()));
+                changed = true;
+            }
+            if self.drain_planner(index) {
                 changed = true;
             }
         }
@@ -843,6 +1443,107 @@ impl SessionSupervisor {
                 self.open_side(history, stored, report, evidence, &label);
                 Routed::None
             }
+            Command::DuoStart {
+                coder_prompt,
+                planner_prompt,
+                planner_model,
+                goal_id,
+                rev,
+            } => {
+                self.sessions[index].router = None;
+                self.ensure_router(index);
+                let budget = match self.sessions[index].app.duo_budget_arc() {
+                    Some(budget) => budget,
+                    None => self.sessions[index].app.start_duo_budget(),
+                };
+                if let Some(old) = self.sessions[index].planner.take() {
+                    old.worker.cancel();
+                }
+                match self.build_planner_worker(index, &planner_model) {
+                    Some(worker) => {
+                        worker.set_admission(budget.clone());
+                        self.sessions[index].app.planner_restore_goal();
+                        self.sessions[index].app.planner_started(&goal_id, rev);
+                        self.sessions[index].app.planner_set_working(false);
+                        self.sessions[index].planner = Some(PlannerSlot {
+                            worker,
+                            busy: false,
+                            goal_id,
+                            rev,
+                            turn: 0,
+                            pending: VecDeque::new(),
+                            discard_current: false,
+                        });
+                        let _ = self.dispatch_planner_prompt(index, planner_prompt);
+                    }
+                    None => {
+                        self.sessions[index]
+                            .app
+                            .transcript
+                            .push_notice("planner worker unavailable; the coder continues alone");
+                    }
+                }
+                self.sessions[index].worker.set_admission(budget);
+                self.dispatch_to(index, Command::Submit(coder_prompt));
+                Routed::None
+            }
+            Command::PlannerSubmit(text) => {
+                if !self.dispatch_planner_prompt(index, text)
+                    && !self.sessions[index].app.planner_manual_sleep()
+                {
+                    self.sessions[index]
+                        .app
+                        .transcript
+                        .push_notice("planner worker unavailable; the message was not sent");
+                }
+                Routed::None
+            }
+            Command::PlannerSteer(text) => {
+                if let Some(slot) = self.sessions[index].planner.as_ref() {
+                    slot.worker.steer(text);
+                }
+                Routed::None
+            }
+            Command::PlannerSleep => {
+                if let Some(slot) = self.sessions[index].planner.as_mut() {
+                    if slot.busy {
+                        slot.discard_current = true;
+                        slot.worker.cancel();
+                    }
+                    slot.pending.clear();
+                }
+                Routed::None
+            }
+            Command::PlannerWake { prompt } => {
+                if self.sessions[index].planner.is_none() && !self.attach_planner(index) {
+                    self.sessions[index]
+                        .app
+                        .transcript
+                        .push_notice("planner worker unavailable; the planner stayed asleep");
+                    return Routed::None;
+                }
+                let alive = self.sessions[index]
+                    .planner
+                    .as_ref()
+                    .is_some_and(|slot| slot.worker.alive());
+                if !alive {
+                    self.stop_planner(index);
+                    if !self.attach_planner(index) {
+                        self.sessions[index]
+                            .app
+                            .transcript
+                            .push_notice("planner worker unavailable; the planner stayed asleep");
+                        return Routed::None;
+                    }
+                }
+                let _ = self.dispatch_planner_prompt(index, prompt);
+                Routed::None
+            }
+            Command::PlannerStop => {
+                self.stop_planner(index);
+                self.sessions[index].router = None;
+                Routed::None
+            }
             Command::Copy(text) => Routed::Copy(text),
             Command::EditPrompt => Routed::EditPrompt,
             Command::Quit => Routed::Quit,
@@ -857,6 +1558,43 @@ impl SessionSupervisor {
         self.dispatch_to(index, Command::Submit(prompt))
     }
 
+    /// Stop every live turn and background job after a terminating signal.
+    ///
+    /// The worker turns are cancelled and their events discarded, so a tool
+    /// that was running keeps its journaled start without a fabricated end:
+    /// the next resume reports its outcome as unknown. Waiting for each turn
+    /// to unwind drops its tool future, which kills the tool's process group.
+    pub fn shutdown_for_signal(&mut self, grace: Duration) {
+        for slot in &mut self.sessions {
+            slot.worker.cancel();
+            slot.worker.processes().stop_all();
+            if let Some(planner) = &slot.planner {
+                planner.worker.cancel();
+                planner.worker.processes().stop_all();
+            }
+        }
+        let deadline = Instant::now() + grace;
+        loop {
+            let mut running = false;
+            for slot in &mut self.sessions {
+                while slot.worker.try_recv().is_some() {}
+                running |= slot.worker.is_running();
+                if let Some(planner) = &slot.planner {
+                    while planner.worker.try_recv().is_some() {}
+                    running |= planner.worker.is_running();
+                }
+            }
+            if !running || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for slot in &mut self.sessions {
+            slot.worker.processes().stop_all();
+            slot.app.remember_for_exit();
+        }
+    }
+
     /// Save every live view and stop every worker, for a quit.
     pub fn remember_all_for_exit(&mut self) {
         for slot in &mut self.sessions {
@@ -869,6 +1607,40 @@ impl SessionSupervisor {
 fn session_label(app: &App) -> String {
     app.session_id()
         .map_or_else(|| "side session".to_owned(), str::to_owned)
+}
+
+fn describe_route(role: DecisionRole, request: &DecisionRequest, result: &RouteResult) -> String {
+    match result {
+        RouteResult::Routed(answer) => {
+            let choice = answer.choice.clone().unwrap_or_else(|| {
+                if answer.labels.is_empty() {
+                    "grouped".to_owned()
+                } else {
+                    answer
+                        .labels
+                        .iter()
+                        .map(|(candidate, label)| format!("{candidate}={label}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            });
+            let cached = if answer.cached {
+                " (cached; no new charge)"
+            } else {
+                ""
+            };
+            format!(
+                "{} {} routed: {choice}{cached}",
+                role.label(),
+                request.task.label()
+            )
+        }
+        RouteResult::Fallback(reason) => format!(
+            "{} {} bounded fallback ({reason:?})",
+            role.label(),
+            request.task.label()
+        ),
+    }
 }
 
 /// How long one pass of the event loop waits for input.
@@ -913,6 +1685,9 @@ fn same_root(left: &str, right: &str) -> bool {
 }
 
 fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Result<i32> {
+    // A hangup or termination request restores the terminal and stops work
+    // instead of letting the default disposition kill the process mid-turn.
+    let signal = spawn_signal_watcher();
     // The title last written, so an idle frame costs no terminal write.
     let mut title = String::new();
     let draw = std::time::Instant::now();
@@ -922,7 +1697,14 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
     supervisor.active_app_mut().record_frame(draw.elapsed(), 0);
     show_title(supervisor.active_app(), &mut title);
     loop {
+        let received = signal.load(Ordering::SeqCst);
+        if received != 0 {
+            supervisor.shutdown_for_signal(SIGNAL_GRACE);
+            return Ok(128 + received);
+        }
         let mut changed = supervisor.drain();
+        changed |= supervisor.drain_host();
+        let host_watching = supervisor.watching_host();
         let mut any_busy = false;
         let mut any_pending = false;
         let mut any_loading = false;
@@ -967,9 +1749,13 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
         let wait = idle_wait(
             any_busy,
             any_pending,
-            any_loading,
+            any_loading || host_watching,
             supervisor.active_app().status_script_pending(),
         );
+        // Wake at least on the signal clock so a hangup on an idle screen is
+        // still handled promptly; the check costs one atomic load and no
+        // redraw.
+        let wait = wait.min(SIGNAL_WAIT);
         if !event::poll(wait)? {
             continue;
         }

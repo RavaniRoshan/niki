@@ -142,6 +142,8 @@ struct SavedView {
     tree: Option<String>,
     /// Manual planner sleep across a reopen, when one was in effect.
     planner_sleep: Option<crate::duo::SleepReason>,
+    /// The local Duo return recap saved with the view, when Duo was in use.
+    duo_recap: Option<String>,
 }
 
 impl SavedView {
@@ -277,6 +279,10 @@ impl SavedView {
             Some("no-use") => Some(crate::duo::SleepReason::NoUsefulWork),
             _ => None,
         };
+        let duo_recap = value
+            .get("duo_recap")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         Some(Self {
             snapshot: WorkspaceSnapshot {
                 open,
@@ -329,6 +335,7 @@ impl SavedView {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
             planner_sleep,
+            duo_recap,
         })
     }
 
@@ -393,6 +400,7 @@ impl SavedView {
                 Some(crate::duo::SleepReason::NoUsefulWork) => Some("no-use"),
                 None => None,
             },
+            "duo_recap": self.duo_recap,
         })
     }
 }
@@ -435,6 +443,8 @@ pub struct McpServerInfo {
     pub tools: usize,
     /// Why the server is not usable, when it is not.
     pub error: Option<String>,
+    /// Whether its handshake is still in flight.
+    pub connecting: bool,
 }
 
 /// One probe of the tree, as the checks and review panes read it.
@@ -549,6 +559,33 @@ pub enum Command {
     Copy(String),
     /// Hand the draft to the person's editor.
     EditPrompt,
+    /// Start a live Duo goal: the coder and the read-only planner begin
+    /// together under one shared budget.
+    DuoStart {
+        /// Prompt for the coder worker.
+        coder_prompt: String,
+        /// Prompt for the planner worker.
+        planner_prompt: String,
+        /// Model spec the planner runs, already resolved from config.
+        planner_model: String,
+        /// Goal id the replies belong to.
+        goal_id: String,
+        /// Goal revision the replies belong to.
+        rev: u32,
+    },
+    /// Send a direct person message to the live planner worker.
+    PlannerSubmit(String),
+    /// Steer the planner worker's running turn.
+    PlannerSteer(String),
+    /// Pause planner calls until an explicit wake.
+    PlannerSleep,
+    /// Wake the planner and give it its next turn prompt.
+    PlannerWake {
+        /// Prompt to dispatch when awake.
+        prompt: String,
+    },
+    /// Stop the planner worker and close the Duo goal.
+    PlannerStop,
 }
 
 /// The bytes the settings screen last read from `config.toml`.
@@ -704,6 +741,16 @@ pub struct App {
     /// The planner lane's runtime state: decisions, sleep and the goal it
     /// investigates for. Inert (asleep, no goal) until `/duo` enables it.
     planner: crate::duo::PlannerLane,
+    /// Typed peer messages waiting for their recipient, deduplicated by event
+    /// id.
+    peer_inbox: crate::duo::PeerInbox,
+    /// Messages produced by the most recently finished planner turn, kept for
+    /// the host's optional deduplication route.
+    planner_last_messages: Vec<crate::duo::PeerMessage>,
+    /// Shared token admission for a live Duo goal; `None` outside Duo.
+    duo_budget: Option<Arc<crate::budget::DuoBudget>>,
+    /// The goal id and revision a live planner worker is investigating for.
+    duo_goal: Option<(String, u32)>,
     /// Shell allow-list the live mode consults for a `!` line.
     allow: AllowList,
     /// Programs allowed for the rest of this session by the approval dialog.
@@ -964,6 +1011,10 @@ impl App {
             goal: crate::duo::GoalCoordinator::new(),
             duo_terminal: crate::duo::DuoTerminal::new(),
             planner: crate::duo::PlannerLane::new(None),
+            peer_inbox: crate::duo::PeerInbox::new(),
+            planner_last_messages: Vec::new(),
+            duo_budget: None,
+            duo_goal: None,
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
             approver: false,
@@ -1172,6 +1223,15 @@ impl App {
     /// Record the MCP servers the host tried, which `/mcp` prints.
     pub fn set_mcp(&mut self, servers: Vec<McpServerInfo>) {
         self.mcp = servers;
+    }
+
+    /// Replace one server's recorded state, as a background load reports it.
+    pub fn update_mcp_server(&mut self, info: McpServerInfo) {
+        if let Some(existing) = self.mcp.iter_mut().find(|server| server.name == info.name) {
+            *existing = info;
+        } else {
+            self.mcp.push(info);
+        }
     }
 
     /// The MCP servers recorded for `/mcp`, shared with a supervised spawn.
@@ -1683,6 +1743,437 @@ impl App {
     #[must_use]
     pub fn recipient(&self) -> crate::duo::ComposeTarget {
         self.duo_terminal.target
+    }
+
+    /// Whether the configuration opted into the live two-worker Duo lane.
+    #[must_use]
+    pub fn duo_live_enabled(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|config| config.duo.enabled)
+    }
+
+    /// The configured Duo limits and optional router settings.
+    #[must_use]
+    pub fn duo_config(&self) -> niki_config::DuoConfig {
+        self.config
+            .as_ref()
+            .map(|config| config.duo.clone())
+            .unwrap_or_default()
+    }
+
+    /// The shared token admission ledger for the current Duo goal.
+    #[must_use]
+    pub fn duo_budget_arc(&self) -> Option<Arc<crate::budget::DuoBudget>> {
+        self.duo_budget.clone()
+    }
+
+    /// Replace the shared Duo budget, for tests and host wiring.
+    pub fn set_duo_budget(&mut self, budget: Arc<crate::budget::DuoBudget>) {
+        self.duo_budget = Some(budget);
+    }
+
+    /// Start a fresh shared budget from the active configuration.
+    pub(crate) fn start_duo_budget(&mut self) -> Arc<crate::budget::DuoBudget> {
+        let config = self.duo_config();
+        let budget = Arc::new(crate::budget::DuoBudget::new(
+            u64::from(config.max_total_tokens),
+            u64::from(config.max_planner_tokens),
+            u64::from(config.verification_reserve),
+        ));
+        self.duo_budget = Some(Arc::clone(&budget));
+        budget
+    }
+
+    /// Attach the live planner worker to this view's lane state.
+    pub fn planner_started(&mut self, goal_id: &str, rev: u32) {
+        self.duo_goal = Some((goal_id.to_owned(), rev));
+        self.planner.set_live(true);
+        self.planner.set_working(true);
+        self.planner.set_error(None);
+        self.planner_last_messages.clear();
+    }
+
+    /// Allocate the next planner turn number.
+    pub fn planner_begin_turn(&mut self) -> u64 {
+        self.planner.next_turn()
+    }
+
+    /// The peer messages the most recently finished planner turn produced.
+    #[must_use]
+    pub fn planner_last_messages(&self) -> &[crate::duo::PeerMessage] {
+        &self.planner_last_messages
+    }
+
+    /// The live planner worker's last failure, when one is recorded.
+    #[must_use]
+    pub fn planner_last_error(&self) -> Option<&str> {
+        self.planner.last_error()
+    }
+
+    /// Whether a goal is active and driving continuations.
+    #[must_use]
+    pub fn goal_active(&self) -> bool {
+        self.goal.active()
+    }
+
+    /// The active goal's id, revision and spec, when one is running.
+    #[must_use]
+    pub fn active_goal_record(&self) -> Option<(String, u32, niki_goal::GoalSpec)> {
+        self.goal
+            .goal()
+            .map(|record| (record.goal_id.clone(), record.rev, record.spec.clone()))
+    }
+
+    /// Seed the planner lane's goal from the active goal record when absent.
+    pub fn planner_restore_goal(&mut self) {
+        if self.planner.goal().is_none()
+            && let Some(record) = self.goal.goal()
+        {
+            self.planner.set_goal(Some(record.spec.clone()));
+        }
+    }
+
+    /// Mark the live planner worker busy or idle.
+    pub fn planner_set_working(&mut self, working: bool) {
+        self.planner.set_working(working);
+    }
+
+    /// Mark the live planner worker failed.
+    pub fn planner_set_error(&mut self, error: Option<String>) {
+        self.planner.set_error(error);
+    }
+
+    /// Detach the live planner worker and clear the Duo goal binding.
+    pub fn planner_detached(&mut self) {
+        self.planner.set_live(false);
+        self.planner.set_working(false);
+        self.planner.set_goal(None);
+        self.duo_goal = None;
+    }
+
+    /// Put the planner lane to sleep; a live worker is told to cancel.
+    pub fn planner_sleep_manual(&mut self) {
+        self.planner.sleep(crate::duo::SleepReason::Manual);
+        self.planner.set_working(false);
+    }
+
+    /// Wake the planner lane, preserving a manual sleep unless `manual`.
+    pub fn planner_wake(&mut self, manual: bool) {
+        self.planner.wake(manual);
+    }
+
+    /// Whether the planner may take a model call now.
+    #[must_use]
+    pub fn planner_eligible(&self) -> bool {
+        self.planner.eligible()
+    }
+
+    /// Whether the planner is in a manual sleep that only a wake ends.
+    #[must_use]
+    pub fn planner_manual_sleep(&self) -> bool {
+        self.planner.sleep_reason() == Some(crate::duo::SleepReason::Manual)
+    }
+
+    /// Whether a live planner worker is attached.
+    #[must_use]
+    pub fn planner_is_live(&self) -> bool {
+        self.planner.is_live()
+    }
+
+    /// The planner's current prompt for the active goal, when one is open.
+    #[must_use]
+    pub fn duo_planner_prompt(&self) -> Option<String> {
+        let record = self.goal.goal()?;
+        let spec = self.planner.goal()?;
+        Some(crate::duo::planner_turn_prompt(
+            &record.goal_id,
+            record.rev,
+            spec,
+        ))
+    }
+
+    /// Wake the planner on fresh evidence if it merely slept for lack of
+    /// useful work; a manual sleep never wakes this way. Returns whether the
+    /// lane woke.
+    pub fn planner_wake_on_evidence(&mut self) -> bool {
+        if self.planner.sleep_reason() == Some(crate::duo::SleepReason::NoUsefulWork) {
+            self.planner.wake(false);
+            self.transcript
+                .push_notice("planner woken once: fresh evidence in the workspace");
+            return true;
+        }
+        false
+    }
+
+    /// Record a user answer to a decision; a later peer proposal cannot
+    /// replace the person's choice.
+    pub fn answer_decision(&mut self, id: &str) {
+        self.planner.answer_decision(id);
+        if let Some(decision) = self.planner.decisions().get(id) {
+            self.transcript.push_notice(format!(
+                "decision {id} answered: {} (your choice governs)",
+                decision.recommendation
+            ));
+        } else {
+            self.transcript
+                .push_notice(format!("no decision {id} is on record"));
+        }
+    }
+
+    /// Fold one event from the live planner worker into attributed rows.
+    pub fn apply_planner_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Text(delta) => self.transcript.push_peer_text("planner", &delta),
+            AgentEvent::ToolStart { name, arguments } => {
+                self.transcript
+                    .push_peer_tool_call("planner", &name, &arguments);
+            }
+            AgentEvent::ToolEnd {
+                name,
+                output,
+                is_error,
+                ..
+            } => {
+                self.transcript
+                    .push_peer_tool_result("planner", &name, &output, is_error);
+            }
+            AgentEvent::Usage(usage) => add_usage(&mut self.status.tokens, usage),
+            AgentEvent::Notice(text) => {
+                self.transcript
+                    .push_notice(format!("planner: {}", niki_exec::redact_secrets(&text)));
+            }
+            AgentEvent::StepLimit { steps } => {
+                self.transcript
+                    .push_notice(format!("planner stopped after {steps} model turns"));
+            }
+            AgentEvent::Cancelled => {
+                self.transcript.end_stream();
+                self.transcript.push_notice("planner turn cancelled");
+            }
+            AgentEvent::UnknownDelivery {
+                tool_calls, reason, ..
+            } => {
+                self.transcript.push_notice(format!(
+                    "planner: {}",
+                    niki_agent::unknown_delivery_message(tool_calls, &reason)
+                ));
+            }
+            AgentEvent::Mutation(mutation) => {
+                self.transcript.push_notice(format!(
+                    "planner attempted a mutation ({}); refused by the read-only role",
+                    mutation.path.display()
+                ));
+            }
+        }
+    }
+
+    /// Apply one finished planner turn: parse its typed reply, record
+    /// decisions, deduplicate messages and return the coder block to deliver.
+    pub fn finish_planner(
+        &mut self,
+        result: Result<RunOutcome, String>,
+        goal_id: &str,
+        rev: u32,
+        turn: u64,
+    ) -> Option<String> {
+        self.planner.set_working(false);
+        self.transcript.end_stream();
+        self.planner_last_messages.clear();
+        let outcome = match result {
+            Ok(outcome) => {
+                self.planner.set_error(None);
+                outcome
+            }
+            Err(message) => {
+                let message = niki_exec::redact_secrets(&message);
+                self.planner.set_error(Some(message.clone()));
+                self.transcript
+                    .push_notice(format!("planner failed: {message}; the coder continues"));
+                return None;
+            }
+        };
+        let current = self
+            .goal
+            .goal()
+            .map(|record| (record.goal_id.clone(), record.rev));
+        if current.as_ref() != Some(&(goal_id.to_owned(), rev)) {
+            self.transcript
+                .push_notice("stale planner reply ignored (goal or revision changed)");
+            return None;
+        }
+        let output = crate::duo::parse_planner_output(goal_id, rev, turn, &outcome.text);
+        self.planner_last_messages = output.messages.clone();
+        let produced = output.produced();
+        for decision in output.decisions {
+            let id = decision.id.clone();
+            let class = decision.class;
+            let recommendation = decision.recommendation.clone();
+            let default = decision.default.clone();
+            let source = decision.on_silence().map(|(_, source)| source);
+            self.planner.record_decision(decision, source);
+            if class == niki_goal::DecisionClass::Authority {
+                self.transcript.push_notice(format!(
+                    "planner decision {id} (authority): {recommendation} — restricted action held; your answer is required"
+                ));
+            } else if let Some(default) = default {
+                self.transcript.push_notice(format!(
+                    "planner decision {id} ({}): {recommendation}; authorized default on silence: {default}",
+                    class.label()
+                ));
+            } else {
+                self.transcript.push_notice(format!(
+                    "planner decision {id} ({}): {recommendation}; no default recorded",
+                    class.label()
+                ));
+            }
+        }
+        for message in output.messages {
+            self.peer_inbox.deliver(message);
+        }
+        let drained = self.peer_inbox.drain(crate::duo::PeerRole::Coder);
+        self.planner.record_turn(produced);
+        if self.planner.sleep_reason() == Some(crate::duo::SleepReason::NoUsefulWork) && produced {
+            self.planner.wake(false);
+        }
+        if self.planner.sleep_reason() == Some(crate::duo::SleepReason::NoUsefulWork) {
+            self.transcript
+                .push_notice("planner asleep: no useful work left");
+        }
+        if drained.is_empty() {
+            None
+        } else {
+            Some(crate::duo::peer_block(&drained))
+        }
+    }
+
+    /// Note a router outcome in the transcript, attributed and without
+    /// changing any permission.
+    pub fn apply_router_trace(&mut self, text: impl Into<String>) {
+        self.transcript
+            .push_notice(format!("decision router: {}", text.into()));
+    }
+
+    /// A local, model-free recap of the Duo state for a person returning.
+    ///
+    /// It reads only App state and the shared budget ledger: decision sources,
+    /// test state, actual spend with missing-usage uncertainty, and unfinished
+    /// work or planner state.
+    #[must_use]
+    pub fn duo_recap(&self) -> String {
+        let mut lines = Vec::new();
+        match self.goal.goal() {
+            Some(record) => {
+                lines.push(format!(
+                    "goal {} rev {}: {} ({} unmet)",
+                    record.goal_id,
+                    record.rev,
+                    record.spec.outcome,
+                    self.goal.unmet().len()
+                ));
+            }
+            None => {
+                if let Some(record) = self.goal.recovered() {
+                    lines.push(format!(
+                        "goal {} was interrupted; {} — set it again to continue",
+                        record.goal_id, record.spec.outcome
+                    ));
+                } else {
+                    lines.push("goal: none active".to_owned());
+                }
+            }
+        }
+        let decisions = self.planner.decisions().all();
+        if decisions.is_empty() {
+            lines.push("decisions: none recorded".to_owned());
+        } else {
+            for decision in decisions {
+                let source = if decision.answered {
+                    "user".to_owned()
+                } else {
+                    match self.planner.decision_source(&decision.id) {
+                        Some(source) => source.label().to_owned(),
+                        None if decision.class == niki_goal::DecisionClass::Authority => {
+                            "held — authority; waits for your answer".to_owned()
+                        }
+                        None => "no source".to_owned(),
+                    }
+                };
+                lines.push(format!(
+                    "decision {} ({}): {} — source: {source}",
+                    decision.id,
+                    decision.class.label(),
+                    decision.recommendation
+                ));
+            }
+        }
+        let check = self
+            .checks
+            .last()
+            .map(|check| format!("{} — {}", check.command, check.exit.word()))
+            .unwrap_or_else(|| "no check recorded".to_owned());
+        lines.push(format!(
+            "test state: {check}; evidence: {}",
+            self.goal.last_evidence().label()
+        ));
+        if let Some(budget) = &self.duo_budget {
+            let entries = budget.entries();
+            let missing = budget.missing_usage();
+            let in_flight = entries
+                .iter()
+                .filter(|entry| entry.settled.is_none())
+                .count();
+            let reserved: u64 = entries
+                .iter()
+                .filter(|entry| entry.settled.is_none())
+                .map(|entry| entry.reserved)
+                .sum();
+            lines.push(format!(
+                "spend: {} tokens actually settled; planner {}; decision router {}; {in_flight} in flight reserving {reserved}; {} missing-usage charge(s) held conservatively",
+                budget.spent_total(),
+                budget.spent_by_role("planner"),
+                budget.spent_decision(),
+                missing.len()
+            ));
+        } else {
+            lines.push("spend: no live Duo budget recorded".to_owned());
+        }
+        let unfinished = if self.goal.unmet().is_empty() {
+            if self.goal.active() {
+                "goal still open".to_owned()
+            } else {
+                "none recorded".to_owned()
+            }
+        } else {
+            format!("criteria still unmet: {}", self.goal.unmet().join(", "))
+        };
+        let planner = if !self.planner.is_live() {
+            if self.planner.sleep_reason().is_some() {
+                format!(
+                    "asleep ({})",
+                    self.planner
+                        .sleep_reason()
+                        .map(|reason| reason.label())
+                        .unwrap_or("sleeping")
+                )
+            } else if self.planner.goal().is_some() {
+                "not attached".to_owned()
+            } else {
+                "unavailable".to_owned()
+            }
+        } else if let Some(error) = self.planner.last_error() {
+            format!("failed: {error}")
+        } else if self.planner.is_working() {
+            "working".to_owned()
+        } else if let Some(reason) = self.planner.sleep_reason() {
+            format!("asleep ({})", reason.label())
+        } else {
+            "idle".to_owned()
+        };
+        lines.push(format!("unfinished: {unfinished}"));
+        lines.push(format!("planner: {planner}"));
+        lines.push("recap source: local state only; no model calls".to_owned());
+        lines.join("\n")
     }
 
     /// Switch the composer between recipients, filing the active draft under
@@ -3924,6 +4415,23 @@ impl App {
             return None;
         }
         if target == crate::duo::ComposeTarget::Planner {
+            if self.planner.is_live() {
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return None;
+                }
+                if self.planner_manual_sleep() {
+                    self.transcript
+                        .push_notice("planner is asleep; /duo wake before sending it a message");
+                    return None;
+                }
+                self.composer.clear();
+                self.evidence.clear();
+                self.history.reset();
+                self.transcript.push_user(text.clone());
+                self.scroll.reset();
+                return Some(Command::PlannerSubmit(text));
+            }
             self.transcript.push_notice(
                 "the planner lane is not running yet; the draft is kept so you can \
                  send it another way",
@@ -4001,9 +4509,9 @@ impl App {
 
     /// Hand the draft to the running turn, without starting another one.
     ///
-    /// A leading `@planner` is addressed before routing: this build has no
-    /// live planner worker, so the draft stays in the composer and nothing
-    /// is steered into the coder. `@coder` is stripped so the marker never
+    /// A leading `@planner` goes to the live read-only Planner when it is
+    /// awake; if that lane is unavailable the draft stays in the composer and
+    /// nothing reaches the coder. `@coder` is stripped so the marker never
     /// reaches the model as text.
     fn steer(&mut self) -> Option<Command> {
         self.expand_pastes();
@@ -4014,13 +4522,41 @@ impl App {
         if raw.is_empty() {
             return None;
         }
-        let (prefix, rest) = crate::duo::ComposeTarget::parse_prefix(&raw);
+        self.steer_text(&raw, true)
+    }
+
+    /// Route explicit steer text into the running turn. `/steer <text>` is the
+    /// keyboard fallback for terminals that consume the steer chords.
+    fn steer_text(&mut self, raw: &str, from_draft: bool) -> Option<Command> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let (prefix, rest) = crate::duo::ComposeTarget::parse_prefix(raw);
         let target = prefix.unwrap_or(self.duo_terminal.target);
         if target == crate::duo::ComposeTarget::Planner {
-            self.transcript.push_notice(
-                "the planner lane is not running yet; the draft is kept and nothing \
-                 was sent to the coder",
-            );
+            let text = rest.trim().to_owned();
+            if self.planner.is_live() && !self.planner_manual_sleep() && !text.is_empty() {
+                self.composer.clear();
+                self.evidence.clear();
+                self.history.reset();
+                return Some(Command::PlannerSteer(text));
+            }
+            if self.planner.is_live() && self.planner_manual_sleep() {
+                self.transcript
+                    .push_notice("planner is asleep; /duo wake before steering it");
+                return None;
+            }
+            if from_draft {
+                self.transcript.push_notice(
+                    "the planner lane is not running yet; the draft is kept and nothing \
+                     was sent to the coder",
+                );
+            } else {
+                self.transcript.push_notice(
+                    "the planner lane is not running yet; nothing was sent to the coder",
+                );
+            }
             return None;
         }
         let text = rest.trim().to_owned();

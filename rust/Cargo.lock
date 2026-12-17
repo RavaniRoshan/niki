@@ -929,6 +929,7 @@ version = "2.11.0-beta.1"
 dependencies = [
  "anyhow",
  "crossterm 0.29.0",
+ "futures-util",
  "niki-acp",
  "niki-agent",
  "niki-config",
@@ -1219,6 +1220,8 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]

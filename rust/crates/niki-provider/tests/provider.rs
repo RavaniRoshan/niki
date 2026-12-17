@@ -18,6 +18,7 @@ struct MockResponse {
     status: u16,
     body: String,
     content_type: &'static str,
+    headers: String,
 }
 
 impl MockResponse {
@@ -26,6 +27,7 @@ impl MockResponse {
             status: 200,
             body: body.to_owned(),
             content_type: "text/event-stream",
+            headers: String::new(),
         }
     }
 
@@ -34,6 +36,7 @@ impl MockResponse {
             status,
             body: body.to_owned(),
             content_type: "application/json",
+            headers: String::new(),
         }
     }
 }
@@ -59,10 +62,11 @@ impl MockServer {
 
                 let mut stream = stream;
                 let response_head = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     response.status,
                     reason(response.status),
                     response.content_type,
+                    response.headers,
                     response.body.len()
                 );
                 let _ = stream.write_all(response_head.as_bytes());
@@ -158,6 +162,34 @@ fn start_truncated_stream(quiet: Duration) -> (SocketAddr, thread::JoinHandle<us
             }
         }
         requests
+    });
+    (addr, handle)
+}
+
+/// Serve one SSE response in timed parts, keeping the declared length so the
+/// client sees one valid body arriving in pieces.
+fn start_timed_stream(parts: Vec<(Duration, String)>) -> (SocketAddr, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("connection");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let _ = read_request(&mut reader);
+        let total: usize = parts.iter().map(|(_, part)| part.len()).sum();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).expect("head");
+        stream.flush().expect("flush");
+        for (delay, part) in parts {
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            if stream.write_all(part.as_bytes()).is_err() {
+                break;
+            }
+            let _ = stream.flush();
+        }
     });
     (addr, handle)
 }
@@ -615,6 +647,294 @@ async fn a_failure_after_the_first_event_is_not_retried() {
         server.join().expect("server thread"),
         1,
         "a stream that already yielded an event is not retried"
+    );
+}
+
+/// Serve one SSE response that never declares its end: the declared length
+/// exceeds what is written, so the client waits on the open body until it
+/// stops receiving bytes.
+fn start_stalled_stream(
+    parts: Vec<(Duration, String)>,
+    hold: Duration,
+) -> (SocketAddr, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("connection");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let _ = read_request(&mut reader);
+        let total: usize = parts.iter().map(|(_, part)| part.len()).sum::<usize>() + 1024;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).expect("head");
+        stream.flush().expect("flush");
+        for (delay, part) in parts {
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            if stream.write_all(part.as_bytes()).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+        }
+        thread::sleep(hold);
+    });
+    (addr, handle)
+}
+
+/// S09: reasoning fields never reach the event stream, heartbeats keep a
+/// slow stream alive past the inactivity bound, and every tool-call fragment
+/// in one frame lands in the assembler exactly once.
+#[tokio::test]
+async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
+    let parts = vec![
+        (Duration::ZERO, ": keep-alive\n\n".to_owned()),
+        (Duration::from_millis(35), ": ping\n\n".to_owned()),
+        (
+            Duration::from_millis(35),
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",",
+                "\"reasoning_content\":\"private chain of thought\",\"reasoning\":\"private summary\",",
+                "\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",",
+                "\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n"
+            )
+            .to_owned(),
+        ),
+        (Duration::from_millis(35), ": keep-alive\n\n".to_owned()),
+        (
+            Duration::from_millis(35),
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"function\":{\"arguments\":\" \\\"a.txt\\\"}\"}},",
+                "{\"index\":1,\"id\":\"call_2\",\"function\":{\"name\":\"list_dir\",",
+                "\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n"
+            )
+            .to_owned(),
+        ),
+        (Duration::from_millis(35), ": keep-alive\n\n".to_owned()),
+        (
+            Duration::from_millis(35),
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],",
+                "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\n"
+            )
+            .to_owned(),
+        ),
+        (Duration::from_millis(35), "data: [DONE]\n\n".to_owned()),
+    ];
+    let total_delay: Duration = parts.iter().map(|(delay, _)| *delay).sum();
+    let (addr, server) = start_timed_stream(parts);
+    let provider = OpenAiProvider::new(
+        "mock",
+        format!("http://{addr}"),
+        "k",
+        RetryPolicy::default_policy(),
+    )
+    .expect("provider")
+    .with_inactivity_timeout(Duration::from_millis(100));
+
+    let started = Instant::now();
+    let events: Vec<_> = provider
+        .stream(request())
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|event| event.expect("no provider error"))
+        .collect();
+    let elapsed = started.elapsed();
+    server.join().expect("server thread");
+
+    assert!(
+        elapsed >= total_delay && elapsed < Duration::from_secs(3),
+        "stream took {elapsed:?} over {total_delay:?} of gaps"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::TextDelta(_))),
+        "reasoning and empty content must not become public text: {events:?}"
+    );
+    let receipt = format!("{events:?}");
+    assert!(!receipt.contains("private"), "{receipt}");
+    let mut assembler = ToolCallAssembler::default();
+    for event in &events {
+        if let StreamEvent::ToolCallDelta {
+            index,
+            id,
+            name,
+            arguments,
+        } = event
+        {
+            assembler.push(*index, id.clone(), name.clone(), arguments);
+        }
+    }
+    let calls = assembler.finish();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].id, "call_1");
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(calls[0].arguments, "{\"path\": \"a.txt\"}");
+    assert_eq!(calls[1].id, "call_2");
+    assert_eq!(calls[1].name, "list_dir");
+    assert_eq!(calls[1].arguments, "{\"path\":\".\"}");
+    assert!(events.contains(&StreamEvent::Done(StopReason::ToolUse)));
+    assert!(events.contains(&StreamEvent::Usage(Usage {
+        input_tokens: 12,
+        output_tokens: 5,
+    })));
+}
+
+/// S09: a stream that stops sending bytes (even with heartbeats before) fails
+/// after the inactivity bound instead of hanging forever.
+#[tokio::test]
+async fn s09_silent_stream_is_bounded_by_inactivity() {
+    let parts = vec![
+        (Duration::ZERO, ": heartbeat\n\n".to_owned()),
+        (
+            Duration::from_millis(20),
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n".to_owned(),
+        ),
+    ];
+    let (addr, server) = start_stalled_stream(parts, Duration::from_millis(400));
+    let provider = OpenAiProvider::new(
+        "mock",
+        format!("http://{addr}"),
+        "k",
+        RetryPolicy::default_policy(),
+    )
+    .expect("provider")
+    .with_inactivity_timeout(Duration::from_millis(80));
+
+    let started = Instant::now();
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    let elapsed = started.elapsed();
+    server.join().expect("server thread");
+
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[0].as_ref().expect("first event"),
+        &StreamEvent::TextDelta("hi".to_owned())
+    );
+    match &events[1] {
+        Err(ProviderError::Stream {
+            message, retryable, ..
+        }) => {
+            assert!(message.contains("silent"), "{message}");
+            assert!(message.contains("80ms"), "{message}");
+            assert!(*retryable);
+        }
+        other => panic!("expected an inactivity stream error, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "the inactivity bound did not fire promptly: {elapsed:?}"
+    );
+}
+
+/// S10: a 429 carrying a short `Retry-After` is retried once, then a stream
+/// that ends without a finish reason fails without hiding a retry or fallback,
+/// keeping the partial text the stream already sent.
+#[tokio::test]
+async fn s10_429_then_truncated_stream_is_bounded_and_not_retried() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = thread::spawn(move || {
+        let mut requests = Vec::new();
+        let (mut stream, _) = listener.accept().expect("first connection");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        requests.push(read_request(&mut reader));
+        let body = "{\"error\":\"slow down\"}";
+        let head = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).expect("429");
+        stream.flush().expect("flush");
+        drop(stream);
+
+        let (mut stream, _) = listener.accept().expect("second connection");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        requests.push(read_request(&mut reader));
+        let body =
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half an answer\"}}]}\n\n";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).expect("head");
+        stream.write_all(body.as_bytes()).expect("body");
+        stream.flush().expect("flush");
+        drop(stream);
+
+        listener.set_nonblocking(true).expect("nonblocking");
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let mut extra = 0usize;
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    extra += 1;
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let _ = read_request(&mut reader);
+                    let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fallback\"},\"finish_reason\":\"stop\"}]}\n\n";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        (requests, extra)
+    });
+
+    let provider = OpenAiProvider::new(
+        "mock",
+        format!("http://{addr}"),
+        "k",
+        RetryPolicy {
+            attempts: 3,
+            base_delay_ms: 1,
+            rate_limit_delay_ms: 5_000,
+        },
+    )
+    .expect("provider");
+
+    let started = Instant::now();
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    let elapsed = started.elapsed();
+    let (requests, extra) = handle.join().expect("server thread");
+
+    assert_eq!(
+        requests.len(),
+        2,
+        "the 429 is retried once and the truncated stream is not retried"
+    );
+    assert_eq!(extra, 0, "nothing retried or fell back after partial text");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "Retry-After: 0 should not wait the 5s rate-limit fallback: {elapsed:?}"
+    );
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[0].as_ref().expect("first event"),
+        &StreamEvent::TextDelta("half an answer".to_owned())
+    );
+    assert!(
+        matches!(
+            events[1],
+            Err(ProviderError::Stream {
+                retryable: true,
+                ..
+            })
+        ),
+        "{:?}",
+        events[1]
     );
 }
 

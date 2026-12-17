@@ -564,6 +564,42 @@ async fn stopping_a_background_process_ends_its_children() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn stopping_all_background_processes_ends_them_and_their_children() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+
+    for name in ["first", "second"] {
+        Tool::run(
+            &shell,
+            json!({
+                "command": format!("sleep 30 & echo $! > {name}.pid; wait"),
+                "background": true
+            }),
+            &ctx,
+        )
+        .await
+        .expect("the command starts");
+    }
+    let first = wait_pid(&dir.path().join("first.pid")).await;
+    let second = wait_pid(&dir.path().join("second.pid")).await;
+    assert!(process_alive(first), "the first child is running");
+    assert!(process_alive(second), "the second child is running");
+
+    assert_eq!(processes.stop_all(), 2);
+    assert_eq!(wait_finished(&processes, 1).await, ProcessState::Signalled);
+    assert_eq!(wait_finished(&processes, 2).await, ProcessState::Signalled);
+    assert!(wait_gone(first).await, "the first child outlived stop_all");
+    assert!(
+        wait_gone(second).await,
+        "the second child outlived stop_all"
+    );
+    assert_eq!(processes.stop_all(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_foreground_timeout_ends_its_children() {
     let dir = TempDir::new().expect("temp dir");
     let ctx = context(&dir);

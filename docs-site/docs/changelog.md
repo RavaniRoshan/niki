@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1c2dcfa22383b84828160eb8bdeb562979c959e0e69e4d8feda838143cdae152
+  source-sha256: a815721f54e849c3bcc16e3609a963828c56f06001a370327b94590e01485852
 -->
 # Changelog
 
@@ -52,6 +52,41 @@ The product is a single Rust binary, distributed as one archive per platform.
   preserved across roots: cancelled queued writers settle instead of staying
   stuck, and a different-root worker can advance while one root serializes
   its writers.
+- The live Duo planner worker. With `[duo].enabled = true`, `/duo <outcome>`
+  starts a separate, read-only planner worker beside the coder, with its own
+  model, history and evidence-only tool registry; every other tool is refused
+  by name at dispatch. Planner findings and proposals travel as typed peer
+  events delivered once per event id, decisions publish before the step that
+  depends on them, authority decisions wait for an answer, the planner sleeps
+  after two empty turns and wakes once on fresh evidence, and a manual sleep
+  persists across restarts. `/duo pause`, `/duo resume`, `/duo recap` and
+  `/duo answer <id>` work on the live pair; `@planner` messages route to the
+  worker or keep their draft with a notice, never to the coder.
+- One shared token admission ledger for Duo. Coder, planner, retries and
+  router calls reserve estimated input plus maximum output before every
+  provider request and settle reported usage afterwards; requests stop at the
+  total or planner ceiling, the verification reserve is reachable only by a
+  verification role, missing usage keeps its full reservation as conservative
+  spend, and the recap shows the uncertainty.
+- The optional `[duo.decision]` router is called from the turn loop. Disabled
+  by default it makes zero helper calls; enabled with a validated model it
+  routes bounded low-risk judgments such as deduplicating planner findings
+  through the stateless, validated, cached router, charges the call once
+  against the shared allowance, and falls back on refusal, invalid output,
+  timeout or repeated failure without changing permissions.
+- Provider streams bound inactivity and parse every tool-call chunk. A
+  response stream that stops sending chunks fails at the inactivity deadline
+  instead of hanging, and one frame carrying several `tool_calls` entries
+  reconstructs every call once.
+- Slow MCP startup no longer holds local work: servers connect in the
+  background per server with their configured timeout, local tools and turns
+  start immediately, a broken server becomes a warning, and cancelling a slow
+  MCP call returns promptly.
+- `/steer <text>` is the documented keyboard fallback for steering a running
+  turn when the terminal consumes `Alt+Enter` or `Ctrl+Enter`; `/steer
+  @planner <text>` steers the planner lane when it is awake. The composer
+  edits, deletes and places its cursor by grapheme and terminal-cell width, so
+  wide and combining input keeps its cursor aligned.
 
 ### Fixed
 
@@ -64,10 +99,11 @@ The product is a single Rust binary, distributed as one archive per platform.
   survive a mid-turn context compaction.
 - `/duo` status only reports work from real telemetry: before a goal it says
   the planner is unavailable, and with a goal but no worker it says the live
-  worker is not running rather than claiming activity. README, keymap, UI and
-  Duo documentation describe the guarded-Auto default, recipient switching and
-  goal evidence, and keep the live second worker and router honestly marked as
-  not wired into the turn loop.
+  worker is off rather than claiming activity. `/duo pause` and `/duo resume`
+  act on the live planner when `[duo].enabled = true` and explain otherwise.
+  README, keymap, UI and Duo documentation describe the guarded-Auto default,
+  recipient switching, goal evidence, and the opt-in live planner worker and
+  bounded decision router.
 
 ## [2.11.0-beta.1] - 2026-12-16
 

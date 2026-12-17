@@ -668,12 +668,21 @@ fn mcp_lists_each_server_with_its_transport_and_state() {
             transport: "stdio mcp-files".to_owned(),
             tools: 3,
             error: None,
+            connecting: false,
         },
         McpServerInfo {
             name: "remote".to_owned(),
             transport: "http https://example.test/mcp".to_owned(),
             tools: 0,
             error: Some("connect timed out".to_owned()),
+            connecting: false,
+        },
+        McpServerInfo {
+            name: "slow".to_owned(),
+            transport: "stdio mcp-slow".to_owned(),
+            tools: 0,
+            error: None,
+            connecting: true,
         },
     ]);
     type_text(&mut app, "/mcp");
@@ -689,6 +698,26 @@ fn mcp_lists_each_server_with_its_transport_and_state() {
         texts[1],
         "remote  http https://example.test/mcp  failed: connect timed out"
     );
+    assert_eq!(texts[2], "slow  stdio mcp-slow  connecting");
+}
+
+#[test]
+fn an_mcp_update_replaces_the_server_in_place() {
+    let mut app = app();
+    let mut info = McpServerInfo {
+        name: "slow".to_owned(),
+        transport: "stdio mcp-slow".to_owned(),
+        tools: 0,
+        error: None,
+        connecting: true,
+    };
+    app.set_mcp(vec![info.clone()]);
+    info.connecting = false;
+    info.tools = 2;
+    app.update_mcp_server(info);
+    assert_eq!(app.mcp_servers().len(), 1);
+    assert_eq!(app.mcp_servers()[0].tools, 2);
+    assert!(!app.mcp_servers()[0].connecting);
 }
 
 #[test]
@@ -3865,6 +3894,51 @@ fn alt_enter_steers_a_running_turn_without_starting_a_second_one() {
 }
 
 #[test]
+fn slash_steer_is_the_keyboard_fallback_while_a_turn_runs() {
+    let mut running = app();
+    running.status.turn = TurnState::Working;
+    type_text(&mut running, "/steer keep urgent tickets");
+    assert_eq!(
+        press(&mut running, KeyCode::Enter),
+        Some(Command::Steer("keep urgent tickets".to_owned()))
+    );
+    assert_eq!(
+        running.status.turn,
+        TurnState::Working,
+        "no second turn starts"
+    );
+    assert!(running.queued().is_empty(), "a steer is not queued");
+    assert_eq!(running.transcript.rows()[0].kind, RowKind::User);
+    assert_eq!(running.transcript.rows()[0].text, "keep urgent tickets");
+
+    let mut idle = app();
+    type_text(&mut idle, "/steer hello");
+    assert_eq!(press(&mut idle, KeyCode::Enter), None);
+    assert!(
+        idle.transcript
+            .rows()
+            .last()
+            .is_some_and(|row| row.text.contains("no turn is running")),
+        "{:?}",
+        idle.transcript.rows()
+    );
+
+    let mut planner = app();
+    planner.status.turn = TurnState::Working;
+    type_text(&mut planner, "/steer @planner look at this");
+    assert_eq!(press(&mut planner, KeyCode::Enter), None);
+    assert!(
+        planner
+            .transcript
+            .rows()
+            .last()
+            .is_some_and(|row| row.text.contains("planner lane is not running")),
+        "{:?}",
+        planner.transcript.rows()
+    );
+}
+
+#[test]
 fn a_second_escape_restores_the_last_prompt_and_drops_its_rows() {
     let mut app = app();
     type_text(&mut app, "fix the parser");
@@ -6392,4 +6466,166 @@ fn r03_legacy_database_keeps_goals_signals_uncertainty_and_pins_manual() {
         )
         .expect("goal count");
     assert_eq!(goals, 2, "both legacy goal rows are retained");
+}
+
+#[test]
+fn d04_manual_sleep_persists_across_restart_and_wake_clears_it() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    assert!(matches!(
+        first.slash("/duo keep sleeping\nC1: done"),
+        Some(Command::Submit(_))
+    ));
+    let _ = first.slash("/duo sleep");
+    assert_eq!(
+        first.planner.sleep_reason(),
+        Some(crate::duo::SleepReason::Manual)
+    );
+    first.remember_for_exit();
+
+    let mut next = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    next.attach_sessions(store(&temp));
+    type_text(&mut next, &format!("/resume {id}"));
+    let command = press(&mut next, KeyCode::Enter);
+    assert!(
+        matches!(command, Some(Command::LoadHistory(_))),
+        "resume loads history without starting paid work: {command:?}"
+    );
+    assert!(!next.goal.active(), "a recovered goal is not running");
+    assert_eq!(
+        next.planner.sleep_reason(),
+        Some(crate::duo::SleepReason::Manual),
+        "manual sleep persists across restart"
+    );
+    let visible: String = next
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(visible.contains("recap while you were away:"), "{visible}");
+    assert!(
+        visible.contains("asleep (sleeping by request)"),
+        "{visible}"
+    );
+    assert!(!visible.contains("planner awake"), "{visible}");
+
+    let command = next.slash("/duo wake");
+    assert!(
+        command.is_none(),
+        "no live planner exists to dispatch after restart: {command:?}"
+    );
+    assert_eq!(
+        next.planner.sleep_reason(),
+        None,
+        "explicit wake clears sleep"
+    );
+    let visible: String = next
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(visible.contains("planner awake"), "{visible}");
+}
+
+#[test]
+fn d10_saved_recap_restores_on_reopen_without_model_calls() {
+    use niki_agent::RequestAdmission;
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().canonicalize().expect("root");
+    let mut first = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root.clone(),
+    });
+    first.attach_sessions(store(&temp));
+    let id = first.session_id().expect("session").to_owned();
+    assert!(matches!(
+        first.slash("/goal build timeline\nC1: order rows"),
+        Some(Command::Submit(_))
+    ));
+    first.planner.record_decision(
+        niki_goal::Decision::new(
+            "d1",
+            "which timezone?",
+            niki_goal::DecisionClass::Meaningful,
+            Some("group by UTC"),
+            "group by UTC",
+        ),
+        Some(niki_goal::DecisionSource::AutoDefault),
+    );
+    first.planner.record_decision(
+        niki_goal::Decision::new(
+            "d2",
+            "publish release?",
+            niki_goal::DecisionClass::Authority,
+            Some("hold release"),
+            "publish release",
+        ),
+        None,
+    );
+    let budget = std::sync::Arc::new(crate::budget::DuoBudget::new(1_000, 400, 100));
+    let coder = budget.admit("coder", 100, 20).expect("coder admit");
+    budget.settle(
+        coder,
+        Some(Usage {
+            input_tokens: 70,
+            output_tokens: 30,
+        }),
+    );
+    let planner = budget.admit("planner", 50, 10).expect("planner admit");
+    budget.settle(planner, None);
+    first.set_duo_budget(budget);
+    first.remember_for_exit();
+
+    let mut next = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Auto,
+        cwd: root,
+    });
+    next.attach_sessions(store(&temp));
+    type_text(&mut next, &format!("/resume {id}"));
+    let command = press(&mut next, KeyCode::Enter);
+    assert!(matches!(command, Some(Command::LoadHistory(_))));
+    let visible: String = next
+        .transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(visible.contains("recap while you were away:"), "{visible}");
+    assert!(
+        visible.contains("decision d1 (meaningful): group by UTC — source: auto_default"),
+        "{visible}"
+    );
+    assert!(
+        visible.contains("decision d2 (authority): publish release — source: held — authority; waits for your answer"),
+        "{visible}"
+    );
+    assert!(visible.contains("test state:"), "{visible}");
+    assert!(
+        visible.contains("spend: 160 tokens actually settled; planner 60; decision router 0; 0 in flight reserving 0; 1 missing-usage charge(s) held conservatively"),
+        "{visible}"
+    );
+    assert!(
+        visible.contains("recap source: local state only; no model calls"),
+        "{visible}"
+    );
+    assert!(!next.planner.is_live());
+    assert!(!next.goal.active());
 }

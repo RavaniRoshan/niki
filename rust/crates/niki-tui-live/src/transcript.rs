@@ -115,6 +115,63 @@ impl Transcript {
         });
     }
 
+    /// Append answer text from a named peer, growing that peer's streaming
+    /// row or starting one attributed to the role.
+    pub fn push_peer_text(&mut self, role: &str, delta: &str) {
+        let appended = match self.rows.last_mut() {
+            Some(last)
+                if self.streaming
+                    && last.kind == RowKind::Assistant
+                    && last.title.as_deref() == Some(role) =>
+            {
+                last.text.push_str(delta);
+                true
+            }
+            _ => false,
+        };
+        if appended {
+            return;
+        }
+        self.streaming = true;
+        self.rows.push(Row {
+            kind: RowKind::Assistant,
+            title: Some(role.to_owned()),
+            text: delta.to_owned(),
+            rendered: None,
+        });
+    }
+
+    /// Record a tool call a named peer asked for.
+    pub fn push_peer_tool_call(&mut self, role: &str, name: &str, arguments: &str) {
+        self.streaming = false;
+        self.rows.push(Row {
+            kind: RowKind::ToolCall,
+            title: Some(format!("{role} · {name}")),
+            text: one_line(arguments),
+            rendered: None,
+        });
+    }
+
+    /// Record what a named peer's tool returned.
+    pub fn push_peer_tool_result(&mut self, role: &str, name: &str, output: &str, is_error: bool) {
+        self.streaming = false;
+        let text = if output.trim().is_empty() {
+            "(no output)".to_owned()
+        } else {
+            shorten(output)
+        };
+        self.rows.push(Row {
+            kind: if is_error {
+                RowKind::Error
+            } else {
+                RowKind::ToolResult
+            },
+            title: Some(format!("{role} · {name}")),
+            text,
+            rendered: None,
+        });
+    }
+
     /// Record a tool call the model asked for.
     pub fn push_tool_call(&mut self, name: &str, arguments: &str) {
         self.streaming = false;

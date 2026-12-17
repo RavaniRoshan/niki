@@ -72,15 +72,17 @@ niki --model ollama:qwen2.5-coder:7b
 ## What's new in 2.11 beta
 
 - **Niki Duo (beta).** `/duo <outcome>` switches on the experimental planning
-  lane after a visible token warning. The planner role is read-only by
-  construction — evidence tools only — decisions are classified from routine to
-  authority with authorized defaults, and `@planner` / `@coder` address either
-  lane with its own draft; `Alt+X` and `/duo target coder|planner` switch the
-  active recipient without losing either draft. This beta ships the control surface and planning
-  model; the live second worker that runs planner turns is the next step.
-  `/duo` shows lane status, `/duo sleep` and `/duo wake` control the planner,
-  and `/duo stop` / `/duo solo` close the pair. See
-  [Niki Duo](https://niki-docs.vercel.app/duo).
+  lane after a visible token warning. The planner is a separate, read-only
+  worker — evidence tools only — that runs beside the coder under one shared
+  token ledger; decisions are classified from routine to authority with
+  authorized defaults, and `@planner` / `@coder` address either lane with its
+  own draft. `Alt+X` and `/duo target coder|planner` switch the active
+  recipient without losing either draft. Set `[duo].enabled = true` in
+  `config.toml` to run the live planner worker; without it `/duo` runs the goal
+  in the coder lane alone and says so. `/duo` shows lane status, `/duo sleep`,
+  `/duo wake`, `/duo pause` and `/duo resume` control the planner, `/duo recap`
+  gives a local return summary, and `/duo stop` / `/duo solo` close the pair.
+  See [Niki Duo](https://niki-docs.vercel.app/duo).
 - **Goals that finish themselves.** `/goal <outcome>` accepts criteria lines
   shaped `C1: what must be true`, and the session keeps working through them
   until every criterion holds with evidence. A turn ends with an `unmet:` line;
@@ -95,10 +97,10 @@ niki --model ollama:qwen2.5-coder:7b
   clickable transcript paths, in-memory `recall`, `niki mcp` CLI management and
   more.
 - **Optional decision models.** `[duo.decision]` configures an optional small,
-  stateless, tool-free model for bounded routine judgments, off by default. Its
-  validated router, cache and peer fallback are covered by tests, and the app
-  reads and validates the block today; the turn-loop call site arrives with the
-  second worker.
+  stateless, tool-free model for bounded routine judgments, off by default. When
+  enabled with a validated model, the turn loop routes low-risk tasks such as
+  deduplicating planner findings through the validated, cached router inside the
+  shared Duo allowance, with bounded fallback and no permission changes.
 
 ## Why this one
 

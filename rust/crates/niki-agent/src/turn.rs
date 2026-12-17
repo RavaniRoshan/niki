@@ -22,9 +22,10 @@ use crate::context::{
     Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, elide_tool_results,
     estimate_text_tokens, estimate_tokens, keep_from, repair_tool_pairs,
 };
+use crate::planner::{PLANNER_ROLE, planner_tool_forbidden};
 use crate::{
-    AgentError, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle, RunOutcome,
-    Steering,
+    AgentError, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle,
+    RequestAdmission, RunOutcome, Steering,
 };
 
 /// System prompt handed to the model when the caller sets none.
@@ -139,6 +140,12 @@ pub struct Agent {
     parent: Option<(String, String)>,
     cancel: CancelHandle,
     steering: Steering,
+    /// Typed peer messages waiting for the next request boundary.
+    peer_steering: Option<Steering>,
+    /// The role requests are attributed to and the planner ceiling applies to.
+    role: String,
+    /// Token admission gate shared with the host, when one is installed.
+    admission: Option<Arc<dyn RequestAdmission>>,
     messages: Vec<Message>,
     session: SessionUsage,
     last_usage: Usage,
@@ -180,6 +187,9 @@ impl Agent {
             parent: None,
             cancel: CancelHandle::new(),
             steering: Steering::new(),
+            peer_steering: None,
+            role: crate::planner::CODER_ROLE.to_owned(),
+            admission: None,
             messages: Vec::new(),
             session: SessionUsage::default(),
             last_usage: Usage::default(),
@@ -274,6 +284,48 @@ impl Agent {
     pub fn with_steering(mut self, steering: Steering) -> Self {
         self.steering = steering;
         self
+    }
+
+    /// Mark this agent as the read-only Planner peer.
+    ///
+    /// The registry is narrowed to the allowed evidence tools, the request
+    /// advertises only those, and dispatch refuses any other name even if it
+    /// reaches the registry another way.
+    #[must_use]
+    pub fn with_planner_role(mut self) -> Self {
+        self.role = PLANNER_ROLE.to_owned();
+        self.registry.retain_only(crate::planner::PLANNER_TOOLS);
+        self
+    }
+
+    /// The role this agent's requests are attributed to.
+    #[must_use]
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    /// Whether this agent is the read-only Planner.
+    fn is_planner(&self) -> bool {
+        self.role == PLANNER_ROLE
+    }
+
+    /// Install attributable peer messages delivered at request boundaries.
+    #[must_use]
+    pub fn with_peer_steering(mut self, peer: Steering) -> Self {
+        self.peer_steering = Some(peer);
+        self
+    }
+
+    /// Install the shared token admission gate for provider requests.
+    #[must_use]
+    pub fn with_admission(mut self, admission: Arc<dyn RequestAdmission>) -> Self {
+        self.admission = Some(admission);
+        self
+    }
+
+    /// Replace the admission gate on an agent already built.
+    pub fn set_admission(&mut self, admission: Arc<dyn RequestAdmission>) {
+        self.admission = Some(admission);
     }
 
     /// Install lifecycle hooks: `UserPromptSubmit` before a prompt and
@@ -544,6 +596,7 @@ impl Agent {
         let prompt = prompt.into();
         self.blocked_actions.clear();
         let _ = self.drain_steering();
+        let _ = self.drain_peer_steering();
         let prompt_outcome = self.run_prompt_hooks(&prompt, on_event);
         self.messages.push(Message::user_with_images(
             prompt_with_context(prompt, &prompt_outcome.context),
@@ -573,6 +626,7 @@ impl Agent {
             }
             steps += 1;
             let _ = self.drain_steering();
+            let _ = self.drain_peer_steering();
 
             // A history rebuilt from a store, or cut by a cancel, may hold a
             // call with no result; no provider accepts that shape.
@@ -585,11 +639,30 @@ impl Agent {
                 let request = self.request(
                     self.messages.clone(),
                     tool_specs(&self.registry, &|name| {
-                        self.writes.is_denied() && self.is_write_tool(name)
+                        (self.writes.is_denied() && self.is_write_tool(name))
+                            || (self.is_planner() && planner_tool_forbidden(name))
                     }),
                 );
                 let expected =
                     audit_context(&request.system, &self.messages, &self.registry).total_tokens();
+                let admission = self.admission.clone();
+                let ticket = match &admission {
+                    Some(gate) => match gate.admit(
+                        &self.role,
+                        u64::try_from(expected).unwrap_or(u64::MAX),
+                        u64::from(self.config.max_tokens),
+                    ) {
+                        Ok(ticket) => Some(ticket),
+                        Err(reason) => {
+                            on_event(&AgentEvent::Notice(format!(
+                                "request refused by token admission: {reason}"
+                            )));
+                            stop = StopReason::Other("admission refused".to_owned());
+                            break 'outer;
+                        }
+                    },
+                    None => None,
+                };
                 let mut reported: Option<Usage> = None;
                 self.last_request_len = Some(self.messages.len());
                 let mut turn_text = String::new();
@@ -606,6 +679,9 @@ impl Agent {
                     let next = tokio::select! {
                         biased;
                         () = cancel.cancelled() => {
+                            if let (Some(gate), Some(ticket)) = (admission.as_ref(), ticket) {
+                                gate.settle(ticket, reported);
+                            }
                             on_event(&AgentEvent::Cancelled);
                             stop = StopReason::Other("cancelled".to_owned());
                             break 'outer;
@@ -647,6 +723,9 @@ impl Agent {
                     }
                 };
                 drop(stream);
+                if let (Some(gate), Some(ticket)) = (admission.as_ref(), ticket) {
+                    gate.settle(ticket, reported);
+                }
                 let Some(source) = failure else {
                     if let Some(usage) = reported {
                         self.check_truncation(expected, usage, on_event);
@@ -720,7 +799,9 @@ impl Agent {
             last_text = turn_text;
 
             if calls.is_empty() {
-                if self.drain_steering() {
+                let steered = self.drain_steering();
+                let peer = self.drain_peer_steering();
+                if steered || peer {
                     continue 'outer;
                 }
                 stop = stop_reason;
@@ -790,6 +871,7 @@ impl Agent {
         // A line steered in as the model stopped has no request to join; keep
         // it in the history so the next turn reads it in the order it was typed.
         let _ = self.drain_steering();
+        let _ = self.drain_peer_steering();
         self.session.steps += steps;
         // A run that was stopped before its first model turn (a prompt blocked
         // by a hook, or a cancel that arrived immediately) is not a finished
@@ -1217,6 +1299,20 @@ impl Agent {
         came
     }
 
+    /// Append peer messages that arrived since the last step, attributed and
+    /// delimited as typed data, so the next request reads each one once.
+    fn drain_peer_steering(&mut self) -> bool {
+        let Some(peer) = &self.peer_steering else {
+            return false;
+        };
+        let pending = peer.take();
+        let came = !pending.is_empty();
+        for text in pending {
+            self.messages.push(Message::user(text));
+        }
+        came
+    }
+
     /// Announce a finished turn to the configured notify program, if any.
     fn fire_turn_end(&self, reason: &str, steps: u32, tool_calls: usize, answer: &str) {
         let Some(target) = &self.notify else {
@@ -1276,6 +1372,15 @@ impl Agent {
     /// A call that cannot go further is the error value: the run to report.
     fn prepare(&self, call: &ToolCall) -> Result<Prepared, Box<ToolRun>> {
         let mut notices = Vec::new();
+        if self.is_planner() && planner_tool_forbidden(&call.name) {
+            return Err(Box::new(ToolRun::failed(
+                format!(
+                    "error: the planner is read-only and may not call {:?}",
+                    call.name
+                ),
+                notices,
+            )));
+        }
         if self.registry.get(&call.name).is_none() {
             return Err(Box::new(ToolRun::failed(
                 format!("error: there is no tool named {:?}", call.name),

@@ -197,6 +197,10 @@ impl App {
         self.goal = crate::duo::GoalCoordinator::new();
         self.goal_turn = false;
         self.planner = crate::duo::PlannerLane::new(None);
+        self.peer_inbox = crate::duo::PeerInbox::new();
+        self.planner_last_messages.clear();
+        self.duo_budget = None;
+        self.duo_goal = None;
         self.refresh_project_policy();
         self.restore_draft();
         self.warn_unfinished();

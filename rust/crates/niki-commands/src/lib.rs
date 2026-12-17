@@ -76,6 +76,9 @@ pub enum SlashCommand {
     Settings,
     /// Show the running session's model, mode, paths and counts.
     Status,
+    /// Steer the running turn with the given text, for terminals where the
+    /// steer chords are unavailable.
+    Steer(Option<String>),
     /// Write an `AGENTS.md` template when the workspace has none.
     Init,
     /// Copy the newest answer to the clipboard.
@@ -345,6 +348,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/steer",
+        summary: "Steer the running turn with text, when Alt+Enter is unavailable",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/stop",
         summary: "End one background process by the id /ps shows",
         aliases: &[],
@@ -563,6 +571,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/side" => SlashCommand::Side(remainder(text)),
         "/settings" => SlashCommand::Settings,
         "/status" => SlashCommand::Status,
+        "/steer" => SlashCommand::Steer(remainder(text)),
         "/init" => SlashCommand::Init,
         "/version" | "/about" => SlashCommand::Version,
         "/workspace" => SlashCommand::Workspace,
@@ -687,7 +696,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 53);
+        assert_eq!(listed.len(), 54);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);
@@ -721,6 +730,19 @@ mod tests {
         assert_eq!(parse("/status"), Ok(SlashCommand::Status));
         assert!(COMMANDS.iter().any(|info| info.name == "/status"));
         assert!(!ROADMAP.iter().any(|info| info.name == "/status"));
+    }
+
+    #[test]
+    fn steer_takes_the_rest_of_the_line_and_is_listed_once() {
+        assert_eq!(parse("/steer"), Ok(SlashCommand::Steer(None)));
+        assert_eq!(
+            parse("/steer keep urgent tickets only"),
+            Ok(SlashCommand::Steer(Some(
+                "keep urgent tickets only".to_owned()
+            )))
+        );
+        assert!(COMMANDS.iter().any(|info| info.name == "/steer"));
+        assert!(!ROADMAP.iter().any(|info| info.name == "/steer"));
     }
 
     #[test]

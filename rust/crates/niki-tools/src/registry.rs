@@ -142,6 +142,13 @@ impl Registry {
         self
     }
 
+    /// Keep only the tools named in `names`, so a derived registry cannot
+    /// discover or dispatch anything else.
+    pub fn retain_only(&mut self, names: &[&str]) -> &mut Self {
+        self.tools.retain(|tool| names.contains(&tool.name()));
+        self
+    }
+
     /// Remove a tool by name, so a caller can derive a registry that cannot
     /// call the tool that delegates to it.
     pub fn remove(&mut self, name: &str) -> &mut Self {

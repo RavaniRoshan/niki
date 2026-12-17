@@ -1448,6 +1448,129 @@ async fn a_cancel_wakes_a_silent_provider_stream() {
     assert_eq!(agent.messages()[0].content, "are you there");
 }
 
+/// A provider that shows some text and then fails the stream the way a
+/// truncated response does.
+struct PartialThenError {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Provider for PartialThenError {
+    fn name(&self) -> &str {
+        "partial"
+    }
+
+    fn stream(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        futures_util::stream::iter(vec![
+            Ok(StreamEvent::TextDelta("half an answer".to_owned())),
+            Err(ProviderError::Stream {
+                provider: "partial".to_owned(),
+                message: "the response stream ended before the model finished".to_owned(),
+                retryable: true,
+            }),
+        ])
+        .boxed()
+    }
+}
+
+#[tokio::test]
+async fn s10_a_stream_error_after_partial_text_is_not_retried() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider = PartialThenError {
+        calls: std::sync::Arc::clone(&calls),
+    };
+    let mut agent = Agent::new(
+        Box::new(provider),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config(),
+    );
+    let mut events = Vec::new();
+
+    let error = agent
+        .run("hi", &mut |event| events.push(event.clone()))
+        .await
+        .expect_err("a truncated stream fails the turn");
+
+    assert!(
+        matches!(&error, niki_agent::AgentError::Provider { provider, source } if provider == "partial" && source.to_string().contains("ended before the model finished")),
+        "{error:?}"
+    );
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "text already shown must not be retried or duplicated"
+    );
+    assert!(
+        events.contains(&AgentEvent::Text("half an answer".to_owned())),
+        "{events:?}"
+    );
+}
+
+/// A provider that emits one text delta and then stays open, like a server
+/// that went quiet mid-answer.
+struct PartialThenHang;
+
+impl Provider for PartialThenHang {
+    fn name(&self) -> &str {
+        "hanging"
+    }
+
+    fn stream(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        futures_util::stream::iter(vec![Ok(StreamEvent::TextDelta(
+            "half an answer".to_owned(),
+        ))])
+        .chain(futures_util::stream::pending())
+        .boxed()
+    }
+}
+
+#[tokio::test]
+async fn s10_cancel_stops_a_streaming_provider_and_keeps_partial_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cancel = CancelHandle::new();
+    let mut agent = Agent::new(
+        Box::new(PartialThenHang),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config(),
+    )
+    .with_cancel(cancel.clone());
+    let mut events = Vec::new();
+
+    let started = Instant::now();
+    let outcome = agent
+        .run("hi", &mut |event| {
+            events.push(event.clone());
+            if matches!(event, AgentEvent::Text(text) if text == "half an answer") {
+                cancel.cancel();
+            }
+        })
+        .await
+        .expect("cancelled run is an outcome");
+    let elapsed = started.elapsed();
+
+    assert_eq!(outcome.stop, StopReason::Other("cancelled".to_owned()));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "cancel did not wake the streaming provider: {elapsed:?}"
+    );
+    let text_at = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::Text(text) if text == "half an answer"))
+        .expect("partial text was shown");
+    let cancel_at = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::Cancelled))
+        .expect("cancel was announced");
+    assert!(text_at < cancel_at, "{events:?}");
+}
+
 #[tokio::test]
 async fn a_cancel_stops_a_blocked_shell_command() {
     let dir = tempfile::tempdir().expect("tempdir");

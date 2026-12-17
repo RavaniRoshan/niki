@@ -5,6 +5,7 @@
 //! block that sets `base_url`.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
@@ -26,6 +27,7 @@ pub struct OpenAiProvider {
     api_key: String,
     client: reqwest::Client,
     retry: RetryPolicy,
+    inactivity: Duration,
 }
 
 impl OpenAiProvider {
@@ -48,7 +50,16 @@ impl OpenAiProvider {
             base_url: base_url.into(),
             api_key: api_key.into(),
             retry,
+            inactivity: sse::STREAM_INACTIVITY_TIMEOUT,
         })
+    }
+
+    /// Replace how long the client waits for the next chunk of a response
+    /// stream before treating it as stalled.
+    #[must_use]
+    pub fn with_inactivity_timeout(mut self, inactivity: Duration) -> Self {
+        self.inactivity = inactivity;
+        self
     }
 
     /// Build a client from a `[providers.<name>]` block.
@@ -210,6 +221,7 @@ impl Provider for OpenAiProvider {
         let name = self.name.clone();
         let retry = self.retry;
         let model = request.model.clone();
+        let inactivity = self.inactivity;
 
         let response = async move {
             sse::send_with_retries(name.as_str(), &model, retry, move || {
@@ -226,9 +238,12 @@ impl Provider for OpenAiProvider {
         let stream = futures_util::stream::once(response).flat_map(move |response| {
             let parse_name = parse_name.clone();
             match response {
-                Ok(response) => sse::stream_events(parse_name.clone(), response, move |event| {
-                    parse_frame(&parse_name, event)
-                }),
+                Ok(response) => sse::stream_events_with_timeout(
+                    parse_name.clone(),
+                    response,
+                    move |event| parse_frame(&parse_name, event),
+                    inactivity,
+                ),
                 Err(e) => {
                     let stream: BoxStream<'static, Result<StreamEvent, ProviderError>> =
                         Box::pin(futures_util::stream::once(async move { Err(e) }));
@@ -298,26 +313,24 @@ fn parse_frame(provider: &str, event: SseEvent) -> Result<Vec<StreamEvent>, Prov
         {
             events.push(StreamEvent::TextDelta(text.to_owned()));
         }
-        if let Some(call) = delta
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-        {
-            events.push(StreamEvent::ToolCallDelta {
-                index: call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
-                id: call.get("id").and_then(Value::as_str).map(str::to_owned),
-                name: call
-                    .get("function")
-                    .and_then(|f| f.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                arguments: call
-                    .get("function")
-                    .and_then(|f| f.get("arguments"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
+        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                events.push(StreamEvent::ToolCallDelta {
+                    index: call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    id: call.get("id").and_then(Value::as_str).map(str::to_owned),
+                    name: call
+                        .get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    arguments: call
+                        .get("function")
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                });
+            }
         }
     }
     if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {

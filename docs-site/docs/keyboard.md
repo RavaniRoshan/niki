@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 289b756c0d53d75985c6845ba6e0ff0868468f98839f031a70363e08293a6e49
+  source-sha256: 4417f9db77186a7d48f8d86cbd332e740d2074a2f8ee208454bf6adbf5b3f2bb
 -->
 # Niki Agent -- Keymap
 
@@ -17,8 +17,8 @@ These apply when no dialog is open.
 | Key | Action |
 | --- | --- |
 | `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and an empty composer, open the actions for the selected row, hunk or check. With a command or argument list open, Enter sends what you typed: a full command name or alias runs as typed even when the list ranks another row first. It runs the highlighted row only after you move the highlight with `Up`/`Down`, or when the typed word is a fragment such as `/con` that names no command. |
-| `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
-| `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
+| `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead (`/steer` is the slash-command fallback). |
+| `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord (`/steer` is the slash-command fallback). |
 | `Shift+Enter` | Insert a newline instead of sending. |
 | `Tab` | Put the highlighted slash command in the draft, when the command list is open. On an argument list (`/model `, `/theme `, `/takes `, `/stop `), put the highlighted value in the draft. |
 | `Esc` | First cancel a pane resize in flight, putting its starting sizes back. With the workspace open, close its top layer: a maximized inspector first, then a focused activity dock, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
@@ -109,8 +109,8 @@ keys: "alt+q": unknown action `teleport`
 | Key | What it does |
 | --- | --- |
 | `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and the composer empty, open the actions for the selected row, hunk or check. |
-| `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
-| `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
+| `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead (`/steer` is the slash-command fallback). |
+| `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord (`/steer` is the slash-command fallback). |
 | `Shift+Enter` | Insert a newline. |
 | `Left` / `Right` | Move the cursor one character. |
 | `Up` / `Down` | Move the cursor between lines, or recall an earlier prompt when the composer is empty. |
@@ -354,7 +354,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/debug` | Show the screen's draw timings and event counts. |
 | `/diff` | Show the working tree's staged, unstaged and untracked changes; `/diff staged`, `/diff unstaged`, `/diff untracked` narrow it. |
 | `/docs` | Print where the documentation lives. |
-| `/duo` | Show both lanes' state and the active goal, or run `/duo <outcome>` with criteria to start a goal with the planner lane enabled after the experimental warning. `/duo sleep`, `/duo wake`, `/duo stop` and `/duo solo` control the degraded beta lane; `/duo target coder\|planner` switches the composer recipient without losing either draft. The live planner worker is not running in this beta. |
+| `/duo` | Show both lanes' state and the active goal, or run `/duo <outcome>` with criteria to start a goal with the planner lane enabled after the experimental warning. With `[duo].enabled = true` the live read-only planner worker runs beside the coder under one shared token ledger; `/duo sleep`, `/duo wake`, `/duo pause`, `/duo resume`, `/duo stop` and `/duo solo` control it, `/duo recap` gives a local return summary, `/duo answer <id>` answers a decision, and `/duo target coder\|planner` switches the composer recipient without losing either draft. |
 | `/editor` | Compose the prompt in `$VISUAL`, then `$EDITOR`. |
 | `/export` | Write the session to `niki-<id>.md` in the workspace, or to a path you give. |
 | `/review` | Preview a local review summary — selected change, each check's real outcome and freshness, and the approval still waiting — or write it with `/review review.md`. It carries no conversation text, redacts the home path and credential-looking values, stays inside the workspace and never replaces a file. |
@@ -383,6 +383,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/side` | Open a side session beside this one and switch to it: empty by default, `/side evidence` shares the selected row, hunk, check or file line, and `/side snapshot` copies this conversation. The parent turn keeps running. |
 | `/skills` | List the skills discovery found. |
 | `/status` | Show the running session's model, mode, paths and counts. |
+| `/steer <text>` | Steer the running turn with text, or `/steer @planner <text>` to give the live planner lane a note; the keyboard fallback when `Alt+Enter` or `Ctrl+Enter` is consumed by the terminal. With no turn in flight it explains instead of sending. |
 | `/stop` | Ask one background process to end: `/stop 2` for the id `/ps` printed. A process that already finished says so. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/threads` | Browse saved sessions and resume the one you choose. |

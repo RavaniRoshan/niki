@@ -88,8 +88,9 @@ a container or under a dedicated user account when you need a hard boundary.
 [Permissions](/permissions) and [Security](/security) describe the exact gate,
 and [Beta builds](/beta) lists the known gaps.
 
-The Duo control surface, planner role and decision policy are in this beta; the
-live second worker that runs planner turns arrives next. [Niki Duo](/duo) lists
+The Duo control surface, the read-only planner worker and the optional decision
+router are in this beta. The live planner is opt-in via `[duo].enabled = true`;
+without it `/duo` runs the goal in the coder lane alone. [Niki Duo](/duo) lists
 exactly what is wired today.
 
 ## Documentation

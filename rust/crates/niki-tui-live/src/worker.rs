@@ -16,7 +16,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle, Compaction,
-    ContextAudit, ContextReport, Message, Provider, RunOutcome, SessionUsage, Steering,
+    ContextAudit, ContextReport, Message, Provider, RequestAdmission, RunOutcome, SessionUsage,
+    Steering,
 };
 use niki_policy::{Mode, WriteAccess};
 use niki_provider::Image;
@@ -202,6 +203,8 @@ pub struct WorkerHandle {
     /// inside `run` while a turn is in flight, so this is shared rather than
     /// sent down the request channel.
     steering: Steering,
+    /// Typed peer messages waiting for the worker's next request boundary.
+    peer_steering: Steering,
     /// Background shell work the worker's turns started, shared with the
     /// screen so `/ps` and `/stop` work while a turn is in flight.
     processes: Arc<Processes>,
@@ -209,6 +212,8 @@ pub struct WorkerHandle {
     /// Flipped when the worker thread stops serving requests, so admission can
     /// tell a dead worker from a busy one before sending work nowhere.
     alive: Arc<AtomicBool>,
+    /// Flipped while a submitted prompt's turn is executing.
+    busy: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for WorkerHandle {
@@ -255,6 +260,8 @@ enum Request {
     Model(String),
     Mode(Mode),
     Writes(WriteAccess),
+    /// Rebuild the agent with the tools registered now, keeping history.
+    RefreshTools,
     Compact(usize),
     Recap,
     Context,
@@ -272,6 +279,7 @@ enum Request {
     LoadHistory(Vec<Message>),
     ResetHistory,
     ClearApprovals,
+    Admission(Arc<dyn RequestAdmission>),
     Stop,
 }
 
@@ -402,17 +410,36 @@ impl WorkerHandle {
         let mut model = model.to_owned();
         let steering = Steering::new();
         let thread_steering = steering.clone();
+        let peer_steering = Steering::new();
+        let thread_peer_steering = peer_steering.clone();
         let processes = Arc::new(Processes::new());
         let thread_processes = Arc::clone(&processes);
         // Flipped when the thread exits, however it exits; admission reads it
         // so a submit to a dead worker reports instead of vanishing.
         let alive = Arc::new(AtomicBool::new(true));
         let thread_alive = Arc::clone(&alive);
+        let busy = Arc::new(AtomicBool::new(false));
+        let thread_busy = Arc::clone(&busy);
 
         thread::spawn(move || {
             struct AliveGuard(Arc<AtomicBool>);
 
             impl Drop for AliveGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+
+            struct BusyGuard(Arc<AtomicBool>);
+
+            impl BusyGuard {
+                fn new(flag: Arc<AtomicBool>) -> Self {
+                    flag.store(true, Ordering::Release);
+                    Self(flag)
+                }
+            }
+
+            impl Drop for BusyGuard {
                 fn drop(&mut self) {
                     self.0.store(false, Ordering::Release);
                 }
@@ -450,9 +477,16 @@ impl WorkerHandle {
             let mut providers = providers;
             let mut mode = mode;
             let mut writes: Option<WriteAccess> = None;
+            let mut admission: Option<Arc<dyn RequestAdmission>> = None;
             while let Ok(request) = request_rx.recv() {
                 match request {
                     Request::Stop => break,
+                    Request::Admission(next) => {
+                        admission = Some(Arc::clone(&next));
+                        if let Some(agent) = agent.as_mut() {
+                            agent.set_admission(next);
+                        }
+                    }
                     Request::Mode(next) => {
                         mode = next;
                         if let Some(agent) = agent.as_mut() {
@@ -497,6 +531,13 @@ impl WorkerHandle {
                         // does not know fails then, with a prompt to blame.
                         agent = None;
                     }
+                    Request::RefreshTools => {
+                        // A tool registered after this agent was built (an MCP
+                        // server that finished connecting) appears on the next
+                        // prompt. History is kept in the worker, so the agent
+                        // rebuilds with the conversation intact.
+                        agent = None;
+                    }
                     Request::System(system) => {
                         if let Some(agent) = agent.as_mut() {
                             agent.set_system(system);
@@ -522,14 +563,17 @@ impl WorkerHandle {
                                     if let Some(writes) = writes {
                                         built.set_writes(writes);
                                     }
-                                    agent = Some(
-                                        built
-                                            .with_history(history.clone())
-                                            .with_archive(archive.clone())
-                                            .with_asker(Arc::clone(&asker))
-                                            .with_processes(Arc::clone(&thread_processes))
-                                            .with_steering(thread_steering.clone()),
-                                    );
+                                    let mut ready = built
+                                        .with_history(history.clone())
+                                        .with_archive(archive.clone())
+                                        .with_asker(Arc::clone(&asker))
+                                        .with_processes(Arc::clone(&thread_processes))
+                                        .with_steering(thread_steering.clone())
+                                        .with_peer_steering(thread_peer_steering.clone());
+                                    if let Some(gate) = &admission {
+                                        ready = ready.with_admission(Arc::clone(gate));
+                                    }
+                                    agent = Some(ready);
                                 }
                                 Err(message) => {
                                     let _ = event_tx.send(WorkerEvent::Finished(Err(message)));
@@ -544,8 +588,10 @@ impl WorkerHandle {
                         let mut forward = |event: &AgentEvent| {
                             let _ = event_tx.send(WorkerEvent::Agent(event.clone()));
                         };
+                        let turn = BusyGuard::new(Arc::clone(&thread_busy));
                         let result =
                             runtime.block_on(running.run_with_images(prompt, images, &mut forward));
+                        drop(turn);
                         history = running.history().to_vec();
                         send_context(&event_tx, agent.as_ref());
                         let _ = event_tx.send(WorkerEvent::Finished(
@@ -637,9 +683,11 @@ impl WorkerHandle {
             events: event_rx,
             cancel,
             steering,
+            peer_steering,
             processes,
             model: model_label,
             alive,
+            busy,
         }
     }
 
@@ -657,6 +705,15 @@ impl WorkerHandle {
     #[must_use]
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Whether the worker is inside a submitted prompt's turn right now.
+    ///
+    /// A signal shutdown cancels the turn and waits for this to clear, which
+    /// drops the turn's tool future and its process-group guard.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
     }
 
     /// The background shell work this session started.
@@ -691,6 +748,20 @@ impl WorkerHandle {
     /// no turn runs waits for the next one.
     pub fn steer(&self, text: impl Into<String>) {
         self.steering.push(text);
+    }
+
+    /// Deliver a typed peer message to the worker's next request boundary.
+    ///
+    /// The block is attributed and delimited as peer data; it is appended to
+    /// the conversation at the next step, once, and never treated as a user
+    /// line.
+    pub fn deliver_peer(&self, block: impl Into<String>) {
+        self.peer_steering.push(block);
+    }
+
+    /// Install the shared token admission gate on this worker's agent.
+    pub fn set_admission(&self, admission: Arc<dyn RequestAdmission>) -> bool {
+        self.requests.send(Request::Admission(admission)).is_ok()
     }
 
     /// Drop the newest prompt and its answer from the agent's history.
@@ -730,6 +801,14 @@ impl WorkerHandle {
     /// Tell the running agent the policy's write access changed.
     pub fn set_writes(&self, writes: WriteAccess) -> bool {
         self.requests.send(Request::Writes(writes)).is_ok()
+    }
+
+    /// Rebuild on the next prompt with the tools registered now.
+    ///
+    /// Used when an MCP server finishes connecting after the agent was built;
+    /// the conversation is kept.
+    pub fn refresh_tools(&self) -> bool {
+        self.requests.send(Request::RefreshTools).is_ok()
     }
 
     /// Ask the agent to summarise the turns older than `keep_last`.

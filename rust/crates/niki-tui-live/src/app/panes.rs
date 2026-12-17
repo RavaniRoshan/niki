@@ -408,34 +408,73 @@ impl App {
     /// `/duo`: the pair's control surface.
     ///
     /// `/duo <outcome>` shows the experimental warning and starts the goal
-    /// with the planner lane enabled. `/duo` alone reports both lanes;
-    /// `sleep`, `wake`, `stop` and `solo` route to the planner's state
-    /// machine. This revision runs one worker (the coder) with the planner
-    /// as a scheduled, read-only lane; the second worker slot is the next
-    /// step and `/duo` says so rather than pretending.
+    /// with the planner lane enabled. When `[duo].enabled = true` the
+    /// supervisor starts a read-only planner worker beside the coder; without
+    /// it the goal runs one worker and the notice says so. `/duo` alone reports
+    /// both lanes; `sleep`, `wake`, `pause`, `resume`, `stop`, `solo`, `recap`
+    /// and `answer` route to the planner's state machine.
     pub(super) fn duo_command(&mut self, argument: Option<&str>) -> Option<Command> {
         let Some(argument) = argument.map(str::trim).filter(|text| !text.is_empty()) else {
             return self.duo_status();
         };
+        if let Some(rest) = argument.strip_prefix("answer ") {
+            let id = rest.split_whitespace().next().unwrap_or_default();
+            self.answer_decision(id);
+            return None;
+        }
         match argument {
             "sleep" => {
                 self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.planner.set_working(false);
                 self.transcript
                     .push_notice("planner sleeping; /duo wake to bring it back");
+                if self.planner.is_live() {
+                    return Some(Command::PlannerSleep);
+                }
             }
             "wake" => {
                 self.planner.wake(true);
                 self.transcript.push_notice("planner awake");
+                if self.planner.is_live()
+                    && let Some(prompt) = self.duo_planner_prompt()
+                {
+                    return Some(Command::PlannerWake { prompt });
+                }
             }
             "stop" | "solo" => {
                 self.planner.sleep(crate::duo::SleepReason::Manual);
+                self.planner.set_working(false);
                 self.goal.stop(self.sessions.as_ref());
                 self.transcript
                     .push_notice("duo stopped; the goal is closed and the planner sleeps");
+                if self.planner.is_live() {
+                    self.peer_inbox = crate::duo::PeerInbox::new();
+                    self.planner_detached();
+                    return Some(Command::PlannerStop);
+                }
             }
             "pause" | "resume" => {
-                self.transcript
-                    .push_notice("duo pause/resume arrive with the second worker lane");
+                if self.planner.is_live() {
+                    if argument == "pause" {
+                        self.planner_sleep_manual();
+                        self.transcript
+                            .push_notice("planner paused; /duo resume to bring it back");
+                        return Some(Command::PlannerSleep);
+                    }
+                    self.planner.wake(true);
+                    self.transcript.push_notice("planner resumed");
+                    if let Some(prompt) = self.duo_planner_prompt() {
+                        return Some(Command::PlannerWake { prompt });
+                    }
+                    return None;
+                }
+                self.transcript.push_notice(
+                    "duo pause/resume need the live planner worker ([duo].enabled = true)",
+                );
+            }
+            "recap" => {
+                let recap = self.duo_recap();
+                self.transcript.push_notice(recap);
             }
             _ => {
                 // An outcome: warn, then start the goal with the planner.
@@ -447,28 +486,84 @@ impl App {
                     );
                     return None;
                 }
-                let (total, planner) = self.config.as_ref().map_or((100_000, 25_000), |config| {
-                    (config.duo.max_total_tokens, config.duo.max_planner_tokens)
-                });
-                self.transcript.push_notice(format!(
-                    "Duo is experimental. Two lanes can use substantially more \
-                     tokens: the planner is designed to read project context and \
-                     work ahead while the coder runs, under the same providers. \
-                     This run has a {total}-token allowance, including up to \
-                     {planner} for planning. Online research is off. Billing can \
-                     differ from these estimates. The live planner worker is not \
-                     running in this beta."
-                ));
+                let (total, planner, _reserve, planner_model) = self.config.as_ref().map_or(
+                    (100_000, 25_000, 10_000, "inherit".to_owned()),
+                    |config| {
+                        (
+                            config.duo.max_total_tokens,
+                            config.duo.max_planner_tokens,
+                            config.duo.verification_reserve,
+                            config.duo.planner_model.clone(),
+                        )
+                    },
+                );
+                let live = self.duo_live_enabled();
+                if live {
+                    self.transcript.push_notice(format!(
+                        "Duo is experimental. Two lanes can use substantially more \
+                         tokens: the planner reads project context in parallel with \
+                         the coder, under the same providers. This run has a \
+                         {total}-token allowance, including up to {planner} for \
+                         planning. Online research is off. Billing can differ from \
+                         these estimates."
+                    ));
+                } else {
+                    self.transcript.push_notice(format!(
+                        "Duo is experimental. Two lanes can use substantially more \
+                         tokens: the planner is designed to read project context and \
+                         work ahead while the coder runs, under the same providers. \
+                         This run has a {total}-token allowance, including up to \
+                         {planner} for planning. Online research is off. Billing can \
+                         differ from these estimates. The live planner worker is \
+                         off in this session ([duo].enabled is false)."
+                    ));
+                }
                 match self
                     .goal
                     .start(self.sessions.as_ref(), self.session.as_ref(), argument)
                 {
                     Ok(Some((goal_id, spec))) => {
                         self.planner = crate::duo::PlannerLane::new(Some(spec.clone()));
+                        self.peer_inbox = crate::duo::PeerInbox::new();
                         self.transcript
                             .push_notice(crate::duo::goal_notice(&spec, &goal_id));
-                        let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
-                        return self.begin_goal_turn(prompt);
+                        if !live {
+                            let prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                            return self.begin_goal_turn(prompt);
+                        }
+                        self.start_duo_budget();
+                        let reservation = u64::from(total);
+                        if let Err(error) = self
+                            .goal
+                            .reserve_dispatch(self.sessions.as_ref(), reservation)
+                        {
+                            self.transcript.push_notice(format!(
+                                "goal turn not dispatched: the token reservation was not saved ({error}); no paid request was sent"
+                            ));
+                            return None;
+                        }
+                        let coder_prompt = crate::duo::GoalCoordinator::opening_prompt(&spec);
+                        let planner_prompt = crate::duo::planner_turn_prompt(&goal_id, 1, &spec);
+                        let command = self.begin_turn(coder_prompt, Vec::new());
+                        self.goal_turn = true;
+                        let coder_prompt = match command {
+                            Command::Submit(prompt) => prompt,
+                            Command::SubmitImages { text, .. } => text,
+                            _ => String::new(),
+                        };
+                        let planner_model =
+                            if planner_model.trim().is_empty() || planner_model == "inherit" {
+                                self.status.model.clone()
+                            } else {
+                                planner_model
+                            };
+                        return Some(Command::DuoStart {
+                            coder_prompt,
+                            planner_prompt,
+                            planner_model,
+                            goal_id,
+                            rev: 1,
+                        });
                     }
                     Ok(None) => return None,
                     Err(error) => {
@@ -489,7 +584,16 @@ impl App {
         } else {
             match self.planner.sleep_reason() {
                 Some(reason) => format!("planner: asleep ({})", reason.label()),
-                None => "planner: idle (live worker not running in this build)".to_owned(),
+                None if self.planner.is_live() => {
+                    if let Some(error) = self.planner.last_error() {
+                        format!("planner: failed ({error})")
+                    } else if self.planner.is_working() {
+                        "planner: working (live worker)".to_owned()
+                    } else {
+                        "planner: idle (live worker)".to_owned()
+                    }
+                }
+                None => "planner: idle (live worker off; set [duo].enabled = true)".to_owned(),
             }
         };
         let goal = match self.goal.goal() {
@@ -1170,6 +1274,10 @@ impl App {
             rail_mode: self.workspace.rail_mode,
             pinned_mode: self.pinned_mode,
         };
+        let duo_active = self.planner.is_live()
+            || self.planner.goal().is_some()
+            || self.duo_budget.is_some()
+            || !self.planner.decisions().all().is_empty();
         let view = SavedView {
             snapshot: snapshot.clone(),
             check: self
@@ -1179,6 +1287,7 @@ impl App {
             revision: self.changes.as_ref().map(ChangeSet::revision),
             tree,
             planner_sleep: self.planner.sleep_reason(),
+            duo_recap: duo_active.then(|| self.duo_recap()),
         };
         let mut failure = None;
         if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref())
@@ -1222,20 +1331,24 @@ impl App {
             .cloned()
             .map(|snapshot| {
                 let sleep = self.sleep_memory.get(id).cloned().flatten();
-                (snapshot, sleep)
+                (snapshot, sleep, None)
             })
             .or_else(|| {
                 let store = self.sessions.as_ref()?;
                 let payload = store.load_view(&SessionId::from_text(id)).ok().flatten()?;
                 let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
                 let view = SavedView::parse(&value)?;
-                Some((view.snapshot, view.planner_sleep))
+                Some((view.snapshot, view.planner_sleep, view.duo_recap))
             });
-        let Some((snapshot, planner_sleep)) = saved else {
+        let Some((snapshot, planner_sleep, duo_recap)) = saved else {
             return;
         };
         if let Some(reason) = planner_sleep.clone() {
             self.planner.sleep(reason);
+        }
+        if let Some(recap) = duo_recap {
+            self.transcript
+                .push_notice(format!("recap while you were away:\n{recap}"));
         }
         self.sleep_memory.insert(id.to_owned(), planner_sleep);
         self.workspace_memory

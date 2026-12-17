@@ -81,8 +81,9 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
 - Start a goal with `/goal <outcome>` and criteria lines (`C1: …`); each turn
   should end with an `unmet:` line and continue until the criteria hold.
 - Try `/duo <outcome>` with criteria to see the experimental warning and the
-  planner lane state machine; see [Niki Duo](/duo) for what is wired in this
-  beta.
+  planner lane state machine; set `[duo].enabled = true` in `config.toml` to
+  start the live read-only planner worker. See [Niki Duo](/duo) for what is
+  wired in this beta.
 - Leave the approval mode on its default for a session and confirm Auto runs
   workspace edits and simple local `cargo` checks while anything else asks.
 
@@ -103,10 +104,11 @@ These are understood and not yet in a release:
 - Release archives are installed and proved with one headless loopback-provider
   smoke turn on every platform; the first live-provider turn on macOS Intel and
   Windows still depends on beta feedback.
-- Niki Duo's second worker is not wired yet: the `/duo` control surface, the
-  planner role, the decision policy and the optional decision model are
-  implemented and tested, while sending to `@planner` prints a notice and
-  `[duo]` token bounds are not enforced during turns. See [Niki Duo](/duo).
+- Niki Duo's live planner is opt-in: set `[duo].enabled = true` in
+  `config.toml` to start the read-only planner worker beside the coder under
+  the shared token ledger. Without it, `/duo` runs the goal in the coder lane
+  alone and the warning says so. The optional `[duo.decision]` router is off
+  by default and needs a validated model reference. See [Niki Duo](/duo).
 
 The public [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114)
 tracks the same list and moves items to "Shipped" as they land.

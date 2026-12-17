@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
 
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
 /// Undo steps kept before the oldest is dropped.
 const UNDO_STEPS: usize = 100;
 /// Bytes the undo and redo stacks may hold between them.
@@ -91,6 +94,35 @@ impl Composer {
         (row, column)
     }
 
+    /// The cursor as a zero-based line and zero-based terminal cell column.
+    ///
+    /// Unlike [`Self::row_col`], which counts characters for editing, this
+    /// measures what the terminal paints: a combining mark adds no cell, a
+    /// wide character adds two, and a joined emoji sequence is one grapheme.
+    #[must_use]
+    pub fn display_row_col(&self) -> (usize, usize) {
+        let mut row = 0;
+        let mut seen = 0;
+        for line in self.text.split('\n') {
+            let chars = line.chars().count();
+            if self.cursor <= seen + chars {
+                let offset = self.cursor - seen;
+                let byte = line
+                    .char_indices()
+                    .nth(offset)
+                    .map_or(line.len(), |(index, _)| index);
+                let column = line[..byte]
+                    .graphemes(true)
+                    .map(UnicodeWidthStr::width)
+                    .sum();
+                return (row, column);
+            }
+            seen += chars + 1;
+            row += 1;
+        }
+        (row, 0)
+    }
+
     /// The lines to draw, and the first line of that slice, keeping the cursor
     /// line inside a box of at most `max_rows` rows.
     #[must_use]
@@ -152,41 +184,61 @@ impl Composer {
         self.cursor += 1;
     }
 
-    /// Remove the character before the cursor.
+    /// Remove the grapheme before the cursor.
     pub fn backspace(&mut self) {
         if self.cursor == 0 {
             return;
         }
         self.record(Run::Deleting);
         let end = self.byte_index();
-        self.cursor -= 1;
-        let start = self.byte_index();
+        let start = self.text[..end]
+            .graphemes(true)
+            .next_back()
+            .map_or(end, |grapheme| end - grapheme.len());
         self.text.replace_range(start..end, "");
+        self.cursor = self.text[..start].chars().count();
     }
 
-    /// Remove the character under the cursor.
+    /// Remove the grapheme under the cursor.
     pub fn delete(&mut self) {
         if self.cursor >= self.text.chars().count() {
             return;
         }
         self.record(Run::Deleting);
         let start = self.byte_index();
-        self.cursor += 1;
-        let end = self.byte_index();
-        self.cursor -= 1;
+        let end = self.text[start..]
+            .graphemes(true)
+            .next()
+            .map_or(start, |grapheme| start + grapheme.len());
         self.text.replace_range(start..end, "");
     }
 
-    /// Move one character left.
+    /// Move one grapheme left.
     pub fn left(&mut self) {
         self.run = Run::None;
-        self.cursor = self.cursor.saturating_sub(1);
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.byte_index();
+        let start = self.text[..end]
+            .graphemes(true)
+            .next_back()
+            .map_or(end, |grapheme| end - grapheme.len());
+        self.cursor = self.text[..start].chars().count();
     }
 
-    /// Move one character right.
+    /// Move one grapheme right.
     pub fn right(&mut self) {
         self.run = Run::None;
-        self.cursor = (self.cursor + 1).min(self.text.chars().count());
+        if self.cursor >= self.text.chars().count() {
+            return;
+        }
+        let start = self.byte_index();
+        let end = self.text[start..]
+            .graphemes(true)
+            .next()
+            .map_or(start, |grapheme| start + grapheme.len());
+        self.cursor = self.text[..end].chars().count();
     }
 
     /// Move to the same column of the previous line, or to the start of the
@@ -475,6 +527,39 @@ mod tests {
         composer.clear();
         assert!(composer.is_empty());
         assert_eq!(composer.row_col(), (0, 0));
+    }
+
+    #[test]
+    fn pasted_unicode_keeps_graphemes_and_cursor_cells() {
+        let mut composer = Composer::default();
+        let gujarati = "ગુજરાતી";
+        composer.insert_str(gujarati);
+        assert_eq!(composer.text(), gujarati);
+        let (row, column) = composer.display_row_col();
+        assert_eq!(row, 0);
+        assert_eq!(column, UnicodeWidthStr::width(gujarati));
+        assert!(
+            column < gujarati.chars().count(),
+            "combining marks add no cells"
+        );
+
+        let family = "👨‍👩‍👧‍👦";
+        composer.clear();
+        composer.insert_str(family);
+        assert_eq!(composer.text(), family, "a paste never splits a grapheme");
+        assert_eq!(composer.display_row_col(), (0, 2));
+        composer.left();
+        assert_eq!(composer.cursor(), 0, "one arrow crosses the whole emoji");
+        composer.right();
+        assert_eq!(composer.cursor(), family.chars().count());
+        composer.backspace();
+        assert_eq!(composer.text(), "", "one backspace removes the whole emoji");
+
+        let combining = "cafe\u{301}";
+        composer.insert_str(combining);
+        assert_eq!(composer.display_row_col(), (0, 4));
+        composer.backspace();
+        assert_eq!(composer.text(), "caf", "the accent goes with its base");
     }
 
     #[test]

@@ -33,6 +33,8 @@ ratatui.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true

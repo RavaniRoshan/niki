@@ -2530,7 +2530,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
     }
     frame.render_widget(Paragraph::new(lines), inner);
 
-    let (row, column) = app.composer.row_col();
+    let (row, column) = app.composer.display_row_col();
     let last_row = inner.height.saturating_sub(1);
     let last_column = inner.width.saturating_sub(1);
     let x = inner
@@ -2778,6 +2778,30 @@ mod tests {
     }
 
     #[test]
+    fn the_composer_cursor_sits_after_wide_and_joined_graphemes() {
+        let mut app = perf_app(0);
+        app.composer.insert_str("ગુજરાતી 👨‍👩‍👧‍👦");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw");
+        let position = terminal.get_cursor_position().expect("cursor");
+        let (_, cells) = app.composer.display_row_col();
+        let prefix = niki_render::display_width("› ") as u16;
+        assert_eq!(
+            position.x,
+            prefix + u16::try_from(cells).expect("fits"),
+            "cursor is placed by terminal cells, not characters"
+        );
+        assert_ne!(
+            position.x,
+            prefix + u16::try_from(app.composer.text().chars().count()).expect("fits"),
+            "character count would shift the cursor past the text"
+        );
+    }
+
+    #[test]
     fn a_256_colour_frame_holds_no_24_bit_colour() {
         use ratatui::style::Color;
         let mut app = perf_app(4);
@@ -2875,6 +2899,158 @@ mod tests {
                 samples[samples.len() / 2]
             );
         }
+    }
+
+    #[test]
+    fn u03_transcript_cache_matches_reference_at_load() {
+        use niki_render::{DiffKind, LineKind, RenderedLine, Span, SpanStyle};
+        use ratatui::text::Line;
+
+        let width = 120usize;
+        let mut app = perf_app(50_000);
+        let rendered: Vec<RenderedLine> = (0..5_000)
+            .map(|index| RenderedLine {
+                spans: vec![Span {
+                    text: format!("+change line {index:05}"),
+                    style: SpanStyle::PLAIN,
+                }],
+                kind: LineKind::Diff(DiffKind::Add),
+            })
+            .collect();
+        app.transcript.push_diff("big.txt", rendered);
+        app.transcript.push_assistant("streaming first part");
+
+        let palette = app.palette;
+        let glyphs = app.marks();
+        let expanded = app.tools_expanded();
+        let mut reference: Vec<Line<'static>> = Vec::new();
+        for (index, row) in app.transcript.rows().iter().enumerate() {
+            if index > 0 {
+                reference.push(Line::default());
+            }
+            reference.extend(super::render_row(row, width, glyphs, palette, None));
+        }
+        assert!(
+            reference.len() > 100_000,
+            "reference has {} lines",
+            reference.len()
+        );
+
+        let mut cache = TranscriptCache::default();
+        let start_at = std::time::Instant::now();
+        let total = {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache: &mut cache,
+                width,
+                expanded,
+                glyphs,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            layout.total()
+        };
+        let cold_ms = start_at.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(total, reference.len(), "total painted lines");
+
+        let probes = [
+            0usize,
+            1,
+            37,
+            12345,
+            reference.len() / 2,
+            reference.len() - 200,
+            reference.len() - 60,
+            reference.len() - 35,
+        ];
+        let mut warm_samples = Vec::new();
+        for start in probes {
+            let expected = reference[start..(start + 35).min(reference.len())].to_vec();
+            let sample_at = std::time::Instant::now();
+            let got = {
+                let mut layout = TranscriptLayout {
+                    transcript: &app.transcript,
+                    cache: &mut cache,
+                    width,
+                    expanded,
+                    glyphs,
+                    palette,
+                    running: None,
+                    queued: Vec::new(),
+                };
+                layout.window(start, 35)
+            };
+            if start != 0 {
+                warm_samples.push(sample_at.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert_eq!(got, expected, "cached window at line {start}");
+            assert!(
+                cache.visible.len() <= VISIBLE_ROWS,
+                "visible cache {} exceeds cap",
+                cache.visible.len()
+            );
+        }
+        assert_eq!(cache.rows.len(), app.transcript.rows().len());
+
+        // Streaming growth of the last row: the earlier rows stay cached and
+        // only the changed last row is recounted against the reference.
+        let rows = app.transcript.rows();
+        let last_row_lines =
+            super::render_row(rows.last().expect("last row"), width, glyphs, palette, None).len();
+        reference.truncate(reference.len() - last_row_lines);
+        app.transcript.push_assistant(" and streaming second part");
+        reference.extend(super::render_row(
+            app.transcript.rows().last().expect("streamed row"),
+            width,
+            glyphs,
+            palette,
+            None,
+        ));
+        let total_streamed = {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache: &mut cache,
+                width,
+                expanded,
+                glyphs,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            layout.total()
+        };
+        assert_eq!(total_streamed, reference.len(), "streamed total");
+        for start in [
+            reference.len() - 60,
+            reference.len() - 35,
+            reference.len() - 37,
+        ] {
+            let expected = reference[start..(start + 35).min(reference.len())].to_vec();
+            let got = {
+                let mut layout = TranscriptLayout {
+                    transcript: &app.transcript,
+                    cache: &mut cache,
+                    width,
+                    expanded,
+                    glyphs,
+                    palette,
+                    running: None,
+                    queued: Vec::new(),
+                };
+                layout.window(start, 35)
+            };
+            assert_eq!(got, expected, "streamed cached window at line {start}");
+        }
+        assert!(cache.visible.len() <= VISIBLE_ROWS);
+        warm_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p95 = warm_samples[(warm_samples.len() as f64 * 0.95).ceil() as usize - 1];
+        eprintln!(
+            "U03_CACHE cold_ms={cold_ms:.3} warm_p95_ms={p95:.3} reference_lines={} visible={} rows={}",
+            reference.len(),
+            cache.visible.len(),
+            cache.rows.len()
+        );
     }
 
     #[test]

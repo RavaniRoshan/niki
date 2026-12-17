@@ -110,7 +110,8 @@ Type these in the composer. This is a short list; `/help` and the
 | `/receipt` | List what the draft will send, item by item, and remove one attachment. |
 | `/recipe` | Save the draft as a workspace exercise with a printed verification command; recall or delete one. |
 | `/goal` | Start a bounded goal with criteria lines (`C1: …`), show its criteria, or `/goal stop` to close it. See [Niki Duo](/duo). |
-| `/duo` | Experimental pair control surface: start a goal with the planner lane, show status, or `sleep`/`wake`/`stop`. See [Niki Duo](/duo). |
+| `/duo` | Experimental pair control surface: start a goal with the planner lane, show status, or `sleep`/`wake`/`pause`/`resume`/`stop`/`recap`. The live planner worker runs when `[duo].enabled = true`. See [Niki Duo](/duo). |
+| `/steer <text>` | Steer the running turn when `Alt+Enter` or `Ctrl+Enter` is unavailable; `/steer @planner <text>` steers the live planner lane. |
 | `/skills` | List project and user skills. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |
