@@ -8,6 +8,62 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
 
+### Added
+
+- Goal checks report evidence. `/goal` and `/duo` goals now accept only a
+  strict final `unmet:` report for the current revision: a bare marker,
+  unknown or duplicate criterion ids, quoted earlier markers and stale replies
+  cannot close a goal. A fresh local check after the last edit can verify the
+  goal; a failed or stale check overrides `unmet: none` and stays visible in
+  the turn recap. `/goal` shows whether the current state is verified by a
+  check, reported by the model only, or resting on failed or stale evidence,
+  and the settled goal event records the evidence. Repeated non-progress stops
+  after two turns, failures stop after two consecutive turns, an incomplete
+  turn gets one retry, and every goal stops at twelve turns.
+- Goals keep identity and recover visibly. Each goal gets a unique id and
+  revision; requests, events and settlements are tied to both, so a late
+  reply from an earlier goal cannot change the next one. Before every paid
+  goal turn the store reserves tokens and records the request atomically; if
+  the reservation cannot be saved, the dispatch is refused with a visible
+  notice and no request is sent. Reopening a session recovers an interrupted
+  goal without restarting paid work, keeps manual planner sleep and a pinned
+  Manual mode, and marks legacy mixed history as uncertain instead of
+  guessing.
+- The composer shows its active recipient. `Alt+X`, the `target` palette
+  action and `/duo target coder|planner` switch between the coder and planner
+  drafts without losing text or cursor position; an `@planner` or `@coder`
+  prefix is parsed once at send time and inline email addresses stay plain
+  text. Sending to the unavailable planner lane keeps the draft and answers
+  with a notice.
+- Unknown delivery is surfaced instead of replayed. When the provider fails
+  or drops after a local tool effect, the turn records one `UnknownDelivery`
+  event with the step and tool-call counts, reports it in the transcript and
+  session journal, and never repeats the effect blindly. Provider streams that
+  end without a finish reason, or return an empty body, are errors rather than
+  empty completed turns.
+- Credentials are redacted from failures and exports: registered provider
+  secret values are replaced with `[redacted]` in error messages, reviews,
+  diagnostics, terminal output and session exports. Single-writer fairness is
+  preserved across roots: cancelled queued writers settle instead of staying
+  stuck, and a different-root worker can advance while one root serializes
+  its writers.
+
+### Fixed
+
+- Project policy is reconciled when a session is resumed, forked or loaded
+  over ACP: a project cap or `read_only` restriction tightened while
+  disconnected wins over a saved pin, and elevation above it is refused.
+  Restoring a session rooted elsewhere is refused, and stale queued intent
+  from the previous view is dropped.
+- Pending steering, session restrictions and the single-effect guarantee
+  survive a mid-turn context compaction.
+- `/duo` status only reports work from real telemetry: before a goal it says
+  the planner is unavailable, and with a goal but no worker it says the live
+  worker is not running rather than claiming activity. README, keymap, UI and
+  Duo documentation describe the guarded-Auto default, recipient switching and
+  goal evidence, and keep the live second worker and router honestly marked as
+  not wired into the turn loop.
+
 ## [2.11.0-beta.1] - 2026-12-16
 
 ### Added
