@@ -80,7 +80,7 @@ export function BottomCtaAndFooter({
         cta={{ label: 'Install Niki' }}
         onCtaClick={onInstall}
         linkGroups={FOOTER_LINK_GROUPS}
-        statusLabels={['Working', 'Idle']}
+        statusLabels={['Thinking', 'Idle']}
         statusCaption="Agent Loop"
         defaultActive={true}
         count={11}

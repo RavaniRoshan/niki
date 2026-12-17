@@ -18,7 +18,7 @@ interface FeatureBentoSectionProps {
   onSelectDetail: (detailId: string) => void;
 }
 
-const PHASE_GLYPHS = ['◐', '◓', '◑', '◒'];
+const PHASE_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
 const TOML_GATEWAYS = [
   {
@@ -113,17 +113,15 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
     return () => io.disconnect();
   }, []);
 
-  // Composer phase sweep runs ONLY while visible and streaming; freezes completely at rest
+  // Phased star runs ONLY while visible and streaming; freezes on the resting star at rest
   useEffect(() => {
     if (prefersReducedMotion() || composerState === 'idle' || !isVisible) return;
 
-    let dir = 1;
     let idx = 0;
     const timer = window.setInterval(() => {
-      idx += dir;
-      if (idx >= PHASE_GLYPHS.length - 1 || idx <= 0) dir *= -1;
+      idx = (idx + 1) % PHASE_GLYPHS.length;
       setGlyphIdx(idx);
-    }, 300);
+    }, 100);
 
     return () => window.clearInterval(timer);
   }, [composerState, isVisible]);
@@ -281,7 +279,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                 Single-rule composer with bracketed paste
               </h3>
               <p className="mt-2 font-normal text-[16px] leading-[1.55] text-muted-foreground">
-                Paste multi-line text as one block. Switch palettes live below; NIKI_REDUCED_MOTION=1 stops the spinner.
+                Paste multi-line text as one block. Switch palettes live below; NIKI_REDUCED_MOTION=1 holds the phased star still.
               </p>
             </div>
             <div
@@ -334,8 +332,8 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                 title={`~/project · /theme ${activePalette.name}`}
                 rightLabel={
                   composerState === 'streaming'
-                    ? `${activePalette.name} · streaming`
-                    : `${activePalette.name} · idle`
+                    ? `${activePalette.name} · effort high · working`
+                    : `${activePalette.name} · effort high · idle`
                 }
                 bgColor={activePalette.surface}
                 borderColor={activePalette.border}
@@ -365,7 +363,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                     style={{ color: activePalette.accent }}
                   >
                     <span className="text-[14px] leading-none" aria-hidden="true">
-                      {composerState === 'streaming' ? PHASE_GLYPHS[glyphIdx] : '◐'}
+                      {composerState === 'streaming' ? PHASE_GLYPHS[glyphIdx] : '✻'}
                     </span>
                     <div
                       className="relative w-24 h-1.5 rounded-[1px] overflow-hidden"
@@ -380,7 +378,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                     </div>
                     <span className="text-[10.5px]" style={{ color: activePalette.muted }}>
                       {composerState === 'streaming'
-                        ? 'Thinking · adaptive cadence'
+                        ? 'Thinking (2s · esc to interrupt)'
                         : 'Idle · waiting on you'}
                     </span>
                   </div>
@@ -434,9 +432,9 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
               </div>
 
               <div className="pointer-events-auto rounded-[2px] border border-[#3d5170] bg-[#141c2b]/95 px-3 py-1.5 shadow-xl font-tech text-[11px] flex items-center gap-2.5">
-                <span className="text-[#9eb0c7]">Spinner</span>
+                <span className="text-[#9eb0c7]">Busy row</span>
                 <span className="text-[#9ec8f8] font-medium tabular-nums">
-                  {composerState === 'idle' ? 'paused' : 'running'}
+                  {composerState === 'idle' ? 'at rest' : 'phased star'}
                 </span>
               </div>
             </div>
@@ -474,7 +472,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                   <span className="text-[#9ec8f8] mr-2">$</span>niki
                 </div>
                 <div className="text-[#eef4fa] flex items-center gap-2 pt-0.5">
-                  <span className="text-[#9ec8f8]">◐</span>
+                  <span className="text-[#9ec8f8]">✻</span>
                   <span className="font-medium">Niki Agent</span>
                 </div>
                 <div className="space-y-1.5 pt-1.5 text-[11px] text-[#9eb0c7]">

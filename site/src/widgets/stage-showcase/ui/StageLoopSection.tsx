@@ -1,5 +1,5 @@
-import React from 'react';
-import { GridBand } from '../../../shared';
+import React, { useEffect, useState } from 'react';
+import { GridBand, prefersReducedMotion } from '../../../shared';
 import { Collapse, Stage, Window, type Act } from '../kit';
 import '../stage-showcase.css';
 
@@ -14,6 +14,8 @@ import '../stage-showcase.css';
  */
 
 type RowKind = 'user' | 'say' | 'tool' | 'ok' | 'summary';
+
+const PHASE_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
 type Row = {
   id: number;
@@ -34,6 +36,8 @@ type S = {
   started: boolean;
   /** The busy row reads from here once a turn is open. */
   busy: boolean;
+  /** The short live phrase beside the phased star. */
+  activity: string;
   /** Which option the cursor last pressed, so the card can flash it. */
   press: 'once' | 'session' | 'refuse' | null;
   elapsed: string;
@@ -111,6 +115,7 @@ const initial: S = {
   card: { show: false, command: '', line: '' },
   started: false,
   busy: false,
+  activity: 'Thinking',
   press: null,
   elapsed: '0s',
   tokens: '0',
@@ -126,7 +131,8 @@ const POSTER: S = {
     line: 'outside the workspace root, so the policy asks first',
   },
   started: true,
-  busy: true,
+  busy: false,
+  activity: 'Thinking',
   press: null,
   elapsed: '3s',
   tokens: '860',
@@ -148,6 +154,7 @@ async function script(a: Act<S>) {
     typed: '',
     started: true,
     busy: true,
+    activity: 'Thinking',
     rows: [PROMPT_ROW],
     elapsed: '1s',
     tokens: '120',
@@ -155,14 +162,25 @@ async function script(a: Act<S>) {
   await a.wait(520);
 
   // 3. A read lands
-  await a.set({ rows: [PROMPT_ROW, READ_ROW], elapsed: '1s', tokens: '240' });
+  await a.set({
+    rows: [PROMPT_ROW, READ_ROW],
+    activity: 'Reading header.tsx',
+    elapsed: '1s',
+    tokens: '240',
+  });
   await a.wait(520);
-  await a.set({ rows: [PROMPT_ROW, READ_DONE, SAY_ROW], tokens: '310' });
+  await a.set({
+    rows: [PROMPT_ROW, READ_DONE, SAY_ROW],
+    activity: 'Writing response',
+    elapsed: '2s',
+    tokens: '310',
+  });
   await a.wait(700);
 
-  // 4. The edit asks first
+  // 4. The edit asks first: the busy row yields to the approval card
   await a.set({
     rows: [PROMPT_ROW, READ_DONE, SAY_ROW, EDIT_ROW],
+    busy: false,
     elapsed: '3s',
     tokens: '860',
     card: {
@@ -181,6 +199,8 @@ async function script(a: Act<S>) {
   await a.wait(240);
   await a.set({
     press: null,
+    busy: true,
+    activity: 'Editing header.tsx',
     rows: [PROMPT_ROW, READ_DONE, SAY_ROW, EDIT_DONE],
     elapsed: '3s',
     tokens: '940',
@@ -190,12 +210,14 @@ async function script(a: Act<S>) {
   // 6. The tests run
   await a.set({
     rows: [PROMPT_ROW, READ_DONE, SAY_ROW, EDIT_DONE, SHELL_ROW],
+    activity: 'Running tests',
     elapsed: '4s',
     tokens: '1.1k',
   });
   await a.wait(700);
   await a.set({
     rows: [PROMPT_ROW, READ_DONE, SAY_ROW, EDIT_DONE, SHELL_DONE],
+    activity: 'Writing response',
     elapsed: '4s',
     tokens: '1.2k',
   });
@@ -220,6 +242,29 @@ function glyph(row: Row) {
   if (row.kind === 'ok') return '✓';
   if (row.kind === 'summary') return ' ';
   return '⚙';
+}
+
+function BusyRow({ activity, elapsed }: { activity: string; elapsed: string }) {
+  const [frame, setFrame] = useState(0);
+  const reduced = prefersReducedMotion();
+
+  useEffect(() => {
+    if (reduced) return;
+    const timer = window.setInterval(() => {
+      setFrame((prev) => (prev + 1) % PHASE_GLYPHS.length);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [reduced]);
+
+  return (
+    <div className="ss-niki-busy">
+      <span className="ss-niki-busy__glyph" aria-hidden="true">
+        {reduced ? '✻' : PHASE_GLYPHS[frame]}
+      </span>
+      <span>{activity}</span>
+      <span className="ss-niki-busy__meta">({elapsed} · esc to interrupt)</span>
+    </div>
+  );
 }
 
 function RowLine({ row }: { row: Row }) {
@@ -288,13 +333,36 @@ export function StageLoopSection() {
             }}
             className="ss-niki-stage"
           >
-            {(s, _rect, layout) => (
-              <Window chrome="terminal" title="niki — ~/projects/app" className="ss-niki-win">
+            {(s, _rect, layout) => {
+              const title = s.card.show
+                ? '● app — needs you'
+                : s.busy
+                  ? 'app — working'
+                  : 'app — idle';
+              const turnState = s.card.show
+                ? ' · waiting for you'
+                : s.busy
+                  ? ''
+                  : ' · idle';
+              const stateLine =
+                layout === 'compact'
+                  ? 'groq:openai/gpt-oss-120b · manual · effort high'
+                  : `groq:openai/gpt-oss-120b · manual · effort high · main${turnState} · ~/projects/app`;
+              const hints =
+                layout === 'compact'
+                  ? '/ commands · f1 keys'
+                  : '/ commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit';
+              return (
+              <Window chrome="terminal" title={title} className="ss-niki-win">
                 <div className="ss-niki" data-layout={layout}>
                   <div className="ss-niki__body">
                     <div className="ss-niki__welcome" data-on={!s.started}>
                       <span className="ss-niki__welcome-title">niki</span>
-                      <span className="ss-niki__welcome-meta">groq:openai/gpt-oss-120b · manual</span>
+                      <span className="ss-niki__welcome-meta">
+                        {layout === 'compact'
+                          ? 'groq:openai/gpt-oss-120b · manual'
+                          : 'groq:openai/gpt-oss-120b · manual · effort high'}
+                      </span>
                     </div>
 
                     <div className="ss-niki__rows">
@@ -343,15 +411,7 @@ export function StageLoopSection() {
                     </Collapse>
 
                     <Collapse open={s.busy} reveal="clip">
-                      <div className="ss-niki-busy">
-                        <span className="ss-niki-busy__glyph" aria-hidden="true">
-                          ✻
-                        </span>
-                        <span>working…</span>
-                        <span className="ss-niki-busy__meta">
-                          {s.elapsed} · ↓ {s.tokens} tokens
-                        </span>
-                      </div>
+                      <BusyRow activity={s.activity} elapsed={s.elapsed} />
                     </Collapse>
                   </div>
 
@@ -371,12 +431,11 @@ export function StageLoopSection() {
 
                   <div className="ss-niki__footer">
                     <div className="ss-niki__footer-row">
-                      <span>manual · main · groq:openai/gpt-oss-120b</span>
-                      <span className="ss-niki__footer-right">ctx 12% · 1,200 tok</span>
+                      <span>{stateLine}</span>
                     </div>
                     <div className="ss-niki__footer-row">
-                      <span>/ commands · ? keys · ctrl+t transcript</span>
-                      <span className="ss-niki__footer-right">? help</span>
+                      <span>{hints}</span>
+                      <span className="ss-niki__footer-right">ctx 12% · 1,200 tok</span>
                     </div>
                   </div>
 
@@ -387,7 +446,8 @@ export function StageLoopSection() {
                   />
                 </div>
               </Window>
-            )}
+              );
+            }}
           </Stage>
 
           <figcaption className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

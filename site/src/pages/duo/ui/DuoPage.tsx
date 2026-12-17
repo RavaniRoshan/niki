@@ -66,7 +66,7 @@ const GOAL_STEPS = [
     number: '03',
     title: 'Keep turning on its own',
     body: 'While criteria are unmet, the session starts the next turn from a fresh continuation prompt. Two failed turns in a row stop the loop, and a cancel stops the goal for good.',
-    snippet: ['• Working (4s · esc to interrupt)'],
+    snippet: ['✻ Running tests (4s · esc to interrupt)'],
   },
   {
     number: '04',
@@ -412,12 +412,14 @@ export function DuoPage() {
                         <div
                           key={index}
                           className={
-                            line.startsWith('›') || line.startsWith('-') || line.startsWith('•')
+                            line.startsWith('›') ||
+                            line.startsWith('-') ||
+                            line.startsWith('✻')
                               ? 'text-[#eef4fa]'
                               : 'pl-[2ch]'
                           }
                         >
-                          {line.startsWith('›') || line.startsWith('-') || line.startsWith('•') ? (
+                          {line.startsWith('›') || line.startsWith('-') || line.startsWith('✻') ? (
                             <>
                               <span className="text-[#9ec8f8]">{line.slice(0, 1)}</span>
                               {line.slice(1)}

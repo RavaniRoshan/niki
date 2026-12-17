@@ -200,7 +200,7 @@ export const PARALLAX_CHAPTERS: ParallaxChapter[] = [
     indexLabel: '03',
     title: 'Themes measured, not eyeballed',
     summary:
-      'niki, high-contrast, colorblind, and mono are plain sRGB palettes. A test computes WCAG ratios for every text, muted, accent, error, ok, and border pair, and NIKI_REDUCED_MOTION=1 stops the spinner.',
+      'niki, high-contrast, colorblind, and mono are plain sRGB palettes. A test computes WCAG ratios for every text, muted, accent, error, ok, and border pair, and NIKI_REDUCED_MOTION=1 holds the phased star still.',
     metricValue: '4 themes',
     metricLabel: 'contrast gate in cargo test',
     detailId: 'themes-system',
@@ -505,7 +505,7 @@ cargo test -j 4 --workspace`,
     highlights: [
       'niki, high-contrast, colorblind, and mono',
       'WCAG 4.5:1 text and 3:1 UI glyph floors computed in the test suite',
-      'NIKI_REDUCED_MOTION=1 stops the spinner without changing the layout',
+      'NIKI_REDUCED_MOTION=1 holds the phased star still without changing the layout',
     ],
     codeSnippet: `# Switch runtime palettes live inside Niki Agent
 /theme niki            # cool greys, one accent
@@ -674,14 +674,16 @@ export const FEATURE_DETAILS: Record<string, FeatureDetail> = {
     category: 'Presentation Layer',
     tagline: 'Paste multi-line text as text, not as keystrokes.',
     description:
-      'Bracketed paste keeps newlines and punctuation inside the composer, and slash commands stay one word away. A prompt sent during a running turn waits in a dim queued row until that turn ends; Alt+Enter hands the draft to the running turn instead. Motion is a switch: the spinner runs while the agent works, and NIKI_REDUCED_MOTION=1 stops it.',
+      'Bracketed paste keeps newlines and punctuation inside the composer, and slash commands stay one word away. A prompt sent during a running turn waits in a dim queued row until that turn ends; Alt+Enter hands the draft to the running turn instead. While the agent works, a phased-star busy row names the current step in two or three words with a live clock, and NIKI_REDUCED_MOTION=1 holds the star still.',
     capabilities: [
       'Bracketed paste sends a multi-line block as one text payload',
       'Enter queues a prompt while a turn runs; the status bar counts queued prompts',
       'Alt+Enter or Ctrl+Enter steers the turn that is already running',
+      'A phased star ticks beside a short label and clock: Thinking, Thinking harder after 12s, Taking longer after 30s, Reading app.rs, Running tests',
+      'Reasoning effort is one setting: [models].effort, --effort, /effort [low|medium|high|default]; the footer shows effort high when set',
       'Esc twice on an empty composer restores the last prompt and drops its answer from the view',
       '! runs a line in the local shell through the same approval policy, without a model turn',
-      'NIKI_REDUCED_MOTION=1 disables the spinner',
+      'NIKI_REDUCED_MOTION=1 holds the phased star still',
       'NIKI_ASCII=1 falls back to an ASCII glyph and border set',
       SLASH_COMMAND_LINE,
     ],
@@ -773,6 +775,7 @@ export const FEATURE_DETAILS: Record<string, FeatureDetail> = {
     capabilities: [
       'Built-in blocks carry the endpoint and the key environment variable',
       'Switch models with /model, or pass --model provider:model to niki -n',
+      'Set reasoning effort with [models].effort, --effort or /effort; the footer and /status show effort high when set',
       'Ollama needs no key: Niki talks to your local daemon',
       'Full gateway notes live in docs/niki/PROVIDERS.md',
     ],

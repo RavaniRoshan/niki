@@ -336,7 +336,7 @@ export function FeatureParallaxSection({ onSelectDetail }: FeatureParallaxSectio
                 {activeChapter.id === 'accessibility' && (
                   <>
                     <TerminalTitleBar
-                      title={a11yFlags.ascii ? 'niki [ASCII]' : '◐ niki · env fallbacks'}
+                      title={a11yFlags.ascii ? 'niki [ASCII]' : '✻ niki · env fallbacks'}
                       rightLabel={a11yFlags.mono ? 'theme: mono' : 'WCAG AA'}
                     />
                     <div className="p-6 flex-1 flex flex-col justify-between font-tech">
@@ -348,16 +348,20 @@ export function FeatureParallaxSection({ onSelectDetail }: FeatureParallaxSectio
                               : 'border-[#3d5170] bg-[#1f2c40] text-[#eef4fa]'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span>{a11yFlags.ascii ? '[*] Phase indicator' : '◐ Phase indicator'}</span>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate">
+                              {a11yFlags.ascii
+                                ? '* Running tests (4s)'
+                                : '✻ Running tests (4s)'}
+                            </span>
                             <span className={a11yFlags.mono ? 'text-[#d1d5db]' : 'text-[#9ec8f8]'}>
-                              {a11yFlags.reducedMotion ? 'Static' : 'Adaptive'}
+                              {a11yFlags.reducedMotion ? 'Static' : 'Phased'}
                             </span>
                           </div>
                           <div className="text-[11px] opacity-85">
                             {a11yFlags.ascii
                               ? '-----------------------------------'
-                              : 'Single hairline rule · contrast measured in tests'}
+                              : 'esc to interrupt · contrast measured in tests'}
                           </div>
                         </div>
 
@@ -417,7 +421,9 @@ export function FeatureParallaxSection({ onSelectDetail }: FeatureParallaxSectio
                       <div className="pb-10 space-y-2">
                         <div className="h-px w-full bg-[#31435d]" />
                         <div className="text-[11px] text-[#b4c7de]">
-                          {a11yFlags.ascii ? '> NIKI_ASCII=1 niki' : '› niki'}
+                          {a11yFlags.ascii
+                            ? '> NIKI_ASCII=1 niki --effort high'
+                            : '› niki --effort high'}
                         </div>
                       </div>
                     </div>

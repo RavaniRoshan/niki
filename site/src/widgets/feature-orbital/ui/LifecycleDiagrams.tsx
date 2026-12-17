@@ -7,7 +7,7 @@ interface LifecycleDiagramProps {
   stageId: LifecycleStage['id'];
 }
 
-const PHASE_GLYPHS = ['◐', '◓', '◑', '◒'];
+const PHASE_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
 const STAGE_THEMES: NikiThemePalette[] = NIKI_THEMES;
 
@@ -65,13 +65,11 @@ function BootStage() {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return;
 
-    let dir = 1;
     let idx = 0;
     const timer = window.setInterval(() => {
-      idx += dir;
-      if (idx >= PHASE_GLYPHS.length - 1 || idx <= 0) dir *= -1;
+      idx = (idx + 1) % PHASE_GLYPHS.length;
       setGlyphIdx(idx);
-    }, 320);
+    }, 100);
 
     const ctx = gsap.context(() => {
       const tl = gsap.timeline({ defaults: { ease: 'power2.out' } });
@@ -209,7 +207,11 @@ function StillStage() {
           </div>
 
           <div className="pt-1 flex items-center gap-3 text-[10.5px] text-[#8ea0b8]">
-            <span>◐ ◓ ◑ ◒</span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[#9ec8f8]">✻</span>
+              <span className="text-[#dce7f5]">Running tests</span>
+              <span>(4s · esc to interrupt)</span>
+            </span>
             <div className="relative w-20 h-1.5 rounded-[2px] bg-[#243248] overflow-hidden">
               <span className="still-sweep absolute left-0 top-0 h-1.5 w-3 rounded-[2px] bg-[#9ec8f8]" />
             </div>
@@ -303,7 +305,7 @@ function ThemeStage() {
         className="absolute left-10 sm:left-14 top-5 sm:top-6 -right-6 -bottom-6 rounded-tl-[2px] border-t border-l transition-colors duration-250 overflow-hidden flex flex-col shadow-[-10px_20px_50px_rgba(0,0,0,0.5)]"
       >
         <TerminalTitleBar
-          title={`◐ /theme ${selected.name}`}
+          title={`✻ /theme ${selected.name}`}
           rightLabel="0 violations"
           borderColor={selected.border}
           bgColor={selected.surface}
@@ -604,7 +606,7 @@ function RouteStage() {
 
       <div className="absolute right-3 sm:right-5 top-12 sm:top-16 z-20 w-[204px] sm:w-[228px] rounded-[2px] border border-[#3d5170] bg-[#141c2b]/95 p-3 sm:p-3.5 shadow-2xl font-tech space-y-2">
         <div className="flex items-center justify-between text-[10px] pb-1 border-b border-[#2f4059]">
-          <span className="text-[#9ec8f8]">◐ Gateways</span>
+          <span className="text-[#9ec8f8]">✻ Gateways</span>
           <span className="text-[#9eb0c7]">config.toml</span>
         </div>
 

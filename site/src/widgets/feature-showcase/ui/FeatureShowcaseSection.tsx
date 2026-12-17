@@ -171,11 +171,13 @@ export function FeatureShowcaseSection() {
                 >
                   <div className="truncate">
                     <span className="hidden sm:inline">groq:openai/gpt-oss-120b · </span>
-                    manual ·<span className="hidden sm:inline"> niki-agent ·</span> waiting for you ·
-                    ~/projects/app
+                    manual · effort high ·<span className="hidden sm:inline"> niki-agent ·</span>{' '}
+                    waiting for you · ~/projects/app
                   </div>
                   <div className="flex items-baseline justify-between gap-4">
-                    <span className="truncate">/ commands · ? keys · ctrl+t transcript · ctrl+d quit</span>
+                    <span className="truncate">
+                      / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
+                    </span>
                     <span className="shrink-0 tabular-nums">ctx 12% · 1,400 tok</span>
                   </div>
                 </div>

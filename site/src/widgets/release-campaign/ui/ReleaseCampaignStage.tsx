@@ -29,8 +29,8 @@ export function ReleaseCampaignStage() {
             {layout === 'wide' ? <WideTurn /> : <CompactTurn />}
 
             <div className="duo-busy">
-              <Mark>•</Mark>
-              <span className="duo-busy__word">Working</span>
+              <Mark>✻</Mark>
+              <span className="duo-busy__word">Thinking</span>
               <span className="duo-busy__clock">(4s · esc to interrupt)</span>
             </div>
 
@@ -42,7 +42,7 @@ export function ReleaseCampaignStage() {
             <div className="duo-footer">
               <div className="duo-footer__row">
                 <span className="duo-footer__left">
-                  openai:gpt-5-mini · auto · main · working · ~/parser
+                  openai:gpt-5-mini · auto · effort high · main · ~/parser
                 </span>
               </div>
               <div className="duo-footer__row">
