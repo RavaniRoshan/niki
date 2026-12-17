@@ -207,10 +207,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'fieldkit'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1' -OutFile (Join-Path $dir 'install.ps1')
-          $remote = (Get-FileHash (Join-Path $dir 'install.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
-          $local = (Get-FileHash 'install/install.ps1' -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($remote -ne $local) { throw 'canonical install.ps1 differs from the repository copy' }
+          $remoteFile = Join-Path $dir 'install.ps1'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1' -OutFile $remoteFile
+          # The runner checkout may convert LF text files to CRLF; compare the
+          # canonical raw bytes with the repository copy after LF normalization.
+          $remoteText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($remoteFile)) -replace "`r`n", "`n"
+          $localText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes((Join-Path (Get-Location) 'install/install.ps1'))) -replace "`r`n", "`n"
+          if ($remoteText -ne $localText) { throw 'canonical install.ps1 differs from the repository copy' }
+          $remote = (Get-FileHash $remoteFile -Algorithm SHA256).Hash.ToLowerInvariant()
           "$remote  install.ps1" | Set-Content (Join-Path $dir 'installer.sha256.txt')
           Get-Content (Join-Path $dir 'installer.sha256.txt')
 
