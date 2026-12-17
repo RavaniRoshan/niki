@@ -63,6 +63,7 @@ The turn options:
 | `--config <PATH>` | Config file. Defaults to `$NIKI_HOME/config.toml`, else `~/.niki/config.toml`. |
 | `--root <PATH>` | Workspace root. Defaults to the current directory. |
 | `--mode <MODE>` | `manual`, `auto`, or `yolo`. Default `auto` (guarded). |
+| `--effort <LEVEL>` | `low`, `medium`, `high` or `default`. Overrides `[models].effort` for this run. |
 | `--allow <SPEC>` | Comma-separated shell allow-list, e.g. `"git*,cargo*"`. |
 | `--read-only` | Refuse the file tools' writes in every mode. Shell still follows `--mode` and `--allow`. |
 | `--max-steps <N>` | Model turns allowed. Default 40. |

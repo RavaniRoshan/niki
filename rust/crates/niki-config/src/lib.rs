@@ -2,7 +2,7 @@
 //!
 //! The table names are `[providers.<name>]` for user providers (also accepted
 //! under `[models.providers.<name>]`), `[models].default` for the default
-//! model, `[ui]` for the theme, the motion preference and the per-effect
+//! model and `[models].effort` for the reasoning effort, `[ui]` for the theme, the motion preference and the per-effect
 //! switches, `[mcp_servers.<name>]` for MCP servers, and `[notify]` for the
 //! program run when a turn ends. Unknown keys are
 //! ignored, so a file written for a newer release still loads. [`edit`] makes
@@ -230,6 +230,8 @@ pub struct Config {
     pub providers: BTreeMap<String, Provider>,
     /// `[models].default`, a `provider:model` spec.
     pub default_model: Option<String>,
+    /// `[models].effort`: reasoning effort for new turns, when set.
+    pub default_effort: Option<ReasoningEffort>,
     /// `[ui].theme`.
     pub theme: Option<String>,
     /// `[ui].motion`: `full` or `reduced`.
@@ -317,6 +319,60 @@ impl PermissionMode {
             Self::Manual => "manual",
             Self::Auto => "auto",
             Self::Yolo => "yolo",
+        }
+    }
+}
+
+/// The reasoning effort a turn may ask the model to spend.
+///
+/// The vocabulary is shared by `[models].effort`, `--effort`, `/effort` and
+/// the provider adapters. An absent value leaves the provider's own default
+/// in force, which keeps requests without an effort wire-identical to what
+/// they were before the setting existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    /// A short reasoning pass.
+    Low,
+    /// A balanced reasoning pass.
+    Medium,
+    /// A longer reasoning pass.
+    High,
+}
+
+impl ReasoningEffort {
+    /// The values a person may type, in ascending order.
+    pub const VALUES: &'static [&'static str] = &["low", "medium", "high"];
+
+    /// Parse one effort word case-insensitively.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    /// Parse a setting where `default` clears the value.
+    ///
+    /// Returns `None` when the word is neither a level nor a clear word, so
+    /// the caller can report the accepted spellings.
+    #[must_use]
+    pub fn parse_setting(raw: &str) -> Option<Option<Self>> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "auto" | "off" | "none" => Some(None),
+            _ => Self::parse(raw).map(Some),
+        }
+    }
+
+    /// The lowercase word configuration and diagnostics use.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
         }
     }
 }
@@ -640,6 +696,12 @@ pub enum ConfigError {
         /// What is wrong and which values are accepted.
         message: String,
     },
+    /// One `[models]` value cannot be used.
+    #[error("config.toml: [models]: {message}")]
+    Models {
+        /// What is wrong and which values are accepted.
+        message: String,
+    },
     /// The workspace permissions file cannot be used.
     #[error("{path}: {message}")]
     ProjectPermissions {
@@ -692,6 +754,7 @@ struct RawExecution {
 #[serde(default)]
 struct RawModels {
     default: Option<String>,
+    effort: Option<String>,
     providers: BTreeMap<String, Provider>,
 }
 
@@ -1274,6 +1337,19 @@ impl RawConfig {
         providers.extend(self.providers);
         let duo = self.duo.into_duo(&providers)?;
         let permissions = self.permissions.into_permissions()?;
+        let default_effort = match self.models.effort.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw) => match ReasoningEffort::parse_setting(raw) {
+                Some(effort) => effort,
+                None => {
+                    return Err(ConfigError::Models {
+                        message: format!(
+                            "effort = {raw:?}; use \"low\", \"medium\", \"high\" or \"default\""
+                        ),
+                    });
+                }
+            },
+        };
 
         let mut mcp_servers = BTreeMap::new();
         for (name, value) in self.mcp_servers {
@@ -1293,6 +1369,7 @@ impl RawConfig {
         Ok(Config {
             providers,
             default_model: self.models.default,
+            default_effort,
             theme: self.ui.theme,
             motion: self.ui.motion,
             glyphs: self.ui.glyphs,
@@ -1455,6 +1532,32 @@ anything = "goes"
         assert_eq!(config.default_model.as_deref(), Some("kimi:kimi-k3"));
         assert_eq!(config.theme.as_deref(), Some("niki"));
         Ok(())
+    }
+
+    #[test]
+    fn the_models_effort_setting_parses_and_clears() -> Result<(), ConfigError> {
+        let config = Config::from_str("[models]\neffort = \"high\"\n")?;
+        assert_eq!(config.default_effort, Some(ReasoningEffort::High));
+        let cleared = Config::from_str("[models]\neffort = \"default\"\n")?;
+        assert_eq!(cleared.default_effort, None);
+        let absent = Config::from_str("[models]\ndefault = \"mock:model\"\n")?;
+        assert_eq!(absent.default_effort, None);
+        assert_eq!(
+            ReasoningEffort::parse_setting(" Medium "),
+            Some(Some(ReasoningEffort::Medium))
+        );
+        assert_eq!(ReasoningEffort::parse_setting("auto"), Some(None));
+        assert_eq!(ReasoningEffort::parse_setting("ultra"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_models_effort_names_the_accepted_values() {
+        let error = Config::from_str("[models]\neffort = \"extreme\"\n").err();
+        let message = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("effort = \"extreme\""), "{message}");
+        assert!(message.contains("\"high\""), "{message}");
+        assert!(message.contains("\"default\""), "{message}");
     }
 
     #[test]

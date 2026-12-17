@@ -183,6 +183,25 @@ fn notices(events: &[AgentEvent]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn reasoning_effort_reaches_the_request_and_can_change_mid_session() {
+    use niki_provider::ReasoningEffort;
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("one"), text("two")]);
+    let config = AgentConfig {
+        reasoning_effort: Some(ReasoningEffort::Low),
+        ..config()
+    };
+    let mut agent = agent(&script, &dir, config);
+    agent.run("first", &mut |_| {}).await.expect("run");
+    agent.set_effort(Some(ReasoningEffort::High));
+    assert_eq!(agent.reasoning_effort(), Some(ReasoningEffort::High));
+    agent.run("second", &mut |_| {}).await.expect("run");
+    let requests = script.requests();
+    assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::Low));
+    assert_eq!(requests[1].reasoning_effort, Some(ReasoningEffort::High));
+}
+
+#[tokio::test]
 async fn side_by_side_reads_run_together_and_report_in_order() {
     let dir = tempfile::tempdir().expect("dir");
     let script = Script::new(vec![

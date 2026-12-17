@@ -46,7 +46,7 @@ use crate::review;
 use crate::scroll::Scroll;
 use crate::status::{
     Status, TurnResult, TurnState, TurnSummary, context_percentage, describe_context,
-    format_elapsed, format_tokens,
+    format_elapsed, format_tokens, thinking_label, tool_label,
 };
 use crate::status_script::StatusScript;
 use crate::transcript::{Row, RowKind, Transcript};
@@ -534,6 +534,8 @@ pub enum Command {
     },
     /// The person chose a model spec.
     SelectModel(String),
+    /// The reasoning effort changed; `None` restores the provider default.
+    SelectEffort(Option<niki_config::ReasoningEffort>),
     /// Compact the agent's history through its provider.
     Compact,
     /// Ask the agent for a short recap of the conversation so far.
@@ -640,6 +642,36 @@ fn config_has_ui_key(bytes: &[u8], key: &str) -> bool {
 }
 
 /// The whole screen state.
+/// What the running turn is doing right now, for the live row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Activity {
+    /// The phrase beside the glyph; unused while `thinking` is set.
+    label: String,
+    /// Whether the phrase describes a plain model wait whose wording grows
+    /// with time.
+    thinking: bool,
+    /// When this activity began, for the thinking stages.
+    since: Instant,
+}
+
+impl Activity {
+    fn thinking(now: Instant) -> Self {
+        Self {
+            label: String::new(),
+            thinking: true,
+            since: now,
+        }
+    }
+
+    fn labelled(label: impl Into<String>, now: Instant) -> Self {
+        Self {
+            label: label.into(),
+            thinking: false,
+            since: now,
+        }
+    }
+}
+
 pub struct App {
     /// The conversation.
     pub transcript: Transcript,
@@ -839,6 +871,9 @@ pub struct App {
     frames: FrameStats,
     /// When the running turn was first seen, for the clock on the busy row.
     turn_clock: Option<Instant>,
+    /// What the running turn is doing, when it is doing more than waiting on
+    /// the model.
+    activity: Option<Activity>,
     /// The `[status_line]` program, when the configuration names one.
     status_script: Option<StatusScript>,
     /// The state the newest request described, so an unchanged frame runs
@@ -1051,6 +1086,7 @@ impl App {
             spinner: 0,
             frames: FrameStats::new(),
             turn_clock: None,
+            activity: None,
             status_script: None,
             status_script_signature: None,
             // Terminal size the footer program is told about in `COLUMNS`/`LINES`.
@@ -2383,12 +2419,31 @@ impl App {
     /// the turn ends.
     ///
     /// Called from the draw path so every transition — submit, steer, approve,
-    /// cancel, fail — is covered without each one having to remember.
+    /// cancel, fail — is covered without each one having to remember. A wait
+    /// for an answer clears the activity so its phrase does not grow while the
+    /// approval card owns the screen; returning to work begins a fresh
+    /// `Thinking` stage.
     pub fn sync_turn_clock(&mut self) {
-        if !self.status.turn.is_busy() {
-            self.turn_clock = None;
-        } else if self.turn_clock.is_none() {
-            self.turn_clock = Some(Instant::now());
+        match self.status.turn {
+            TurnState::Working => {
+                let now = Instant::now();
+                if self.turn_clock.is_none() {
+                    self.turn_clock = Some(now);
+                }
+                if self.activity.is_none() {
+                    self.activity = Some(Activity::thinking(now));
+                }
+            }
+            TurnState::Waiting => {
+                if self.turn_clock.is_none() {
+                    self.turn_clock = Some(Instant::now());
+                }
+                self.activity = None;
+            }
+            TurnState::Idle | TurnState::Incomplete | TurnState::Cancelled | TurnState::Failed => {
+                self.turn_clock = None;
+                self.activity = None;
+            }
         }
     }
 
@@ -2396,20 +2451,44 @@ impl App {
     ///
     /// An elapsed clock is the difference between "something is happening" and
     /// "something happened two hundred seconds ago and may be wedged". The
+    /// heading names what the turn is doing now, in two or three words, so the
+    /// row answers "what is it waiting on?" as well as "is it alive?". The
     /// interrupt key is named here rather than only in the key list because
     /// this is the moment a person looks for it.
     #[must_use]
     pub fn working_line(&self) -> Option<String> {
+        self.working_line_at(Instant::now())
+    }
+
+    /// The live row that belongs to `now`.
+    #[must_use]
+    pub fn working_line_at(&self, now: Instant) -> Option<String> {
         let started = self
             .turn_clock
             .filter(|_| self.status.turn == TurnState::Working)?;
-        let elapsed = Instant::now().saturating_duration_since(started);
+        let elapsed = now.saturating_duration_since(started);
         Some(format!(
-            "{} Working ({}{}esc to interrupt)",
-            self.activity_glyph(),
+            "{} {} ({}{}esc to interrupt)",
+            self.loading_glyph(),
+            self.activity_label(now),
             crate::status::format_elapsed(elapsed),
             self.separator()
         ))
+    }
+
+    /// The phrase beside the busy-row glyph.
+    ///
+    /// A tool or stream keeps its concrete phrase until the next event; a plain
+    /// model wait advances through the time stages on [`thinking_label`].
+    fn activity_label(&self, now: Instant) -> String {
+        if let Some(activity) = &self.activity {
+            if activity.thinking {
+                return thinking_label(now.saturating_duration_since(activity.since)).to_owned();
+            }
+            return activity.label.clone();
+        }
+        let started = self.turn_clock.unwrap_or(now);
+        thinking_label(now.saturating_duration_since(started)).to_owned()
     }
 
     /// Whether anything real has happened: a prompt, a turn, or a token count.
@@ -2499,7 +2578,7 @@ impl App {
 
     /// The spinner frame, if one may animate.
     ///
-    /// Reduced motion answers a static `◌` rather than nothing: the turn is
+    /// Reduced motion answers a static star rather than nothing: the turn is
     /// still visibly working. With the `progress` effect off there is no
     /// glyph at all, and the state word alone carries the information.
     #[must_use]
@@ -2535,6 +2614,28 @@ impl App {
             &motion::UNICODE_LOADING
         };
         frames.get(self.spinner % frames.len()).copied()
+    }
+
+    /// The busy row's glyph: the phased star while motion is allowed, or the
+    /// resting star when motion is reduced or the `progress` effect is off.
+    ///
+    /// The row always carries a glyph, so it never looks like plain static
+    /// text, even when it does not animate.
+    #[must_use]
+    pub fn loading_glyph(&self) -> char {
+        if !self.effects.progress || !self.motion.allows_spinner() {
+            return if self.glyphs.is_ascii() {
+                motion::RESTING_ASCII
+            } else {
+                motion::RESTING_UNICODE
+            };
+        }
+        let frames: &[char] = if self.glyphs.is_ascii() {
+            &motion::ASCII_LOADING
+        } else {
+            &motion::UNICODE_LOADING
+        };
+        frames[self.spinner % frames.len()]
     }
 
     /// The marker on a tool call that is still running.
@@ -3172,6 +3273,12 @@ impl App {
             StatusField::new("model", spec.clone()),
             StatusField::new("provider", provider),
             StatusField::new("mode", self.status.mode.label()),
+            StatusField::new(
+                "effort",
+                self.status
+                    .effort
+                    .map_or("provider default", |effort| effort.label()),
+            ),
             StatusField::new("session", self.session_label()),
             StatusField::new("session file", self.session_file_label()),
             StatusField::new("workspace", self.status.cwd.clone()),
@@ -3813,6 +3920,7 @@ impl App {
                 if self.status.turn == TurnState::Idle {
                     self.status.turn = TurnState::Working;
                 }
+                self.activity = Some(Activity::labelled("Writing response", Instant::now()));
             }
             AgentEvent::ToolStart { name, arguments } => {
                 self.journal_calls += 1;
@@ -3829,6 +3937,10 @@ impl App {
                         Path::new(&self.status.cwd),
                     ));
                 }
+                self.activity = Some(Activity::labelled(
+                    tool_label(&name, &arguments),
+                    Instant::now(),
+                ));
                 self.transcript.push_tool_call(&name, &arguments);
             }
             AgentEvent::ToolEnd {
@@ -3871,6 +3983,7 @@ impl App {
                     call_id.as_deref(),
                 );
                 self.transcript.push_tool_result(&name, &output, is_error);
+                self.activity = Some(Activity::thinking(Instant::now()));
             }
             AgentEvent::Mutation(mutation) => {
                 // Every check that finished before this edit is now stale; the
@@ -3915,8 +4028,13 @@ impl App {
             }
             AgentEvent::Usage(usage) => add_usage(&mut self.status.tokens, usage),
             AgentEvent::Notice(text) => {
-                self.transcript
-                    .push_notice(niki_exec::redact_secrets(&text));
+                let notice = niki_exec::redact_secrets(&text);
+                if notice.contains("shrinking it and retrying") {
+                    self.activity = Some(Activity::labelled("Shrinking context", Instant::now()));
+                } else if notice.contains("retrying in") {
+                    self.activity = Some(Activity::labelled("Retrying request", Instant::now()));
+                }
+                self.transcript.push_notice(notice);
             }
             AgentEvent::StepLimit { steps } => self
                 .transcript
@@ -3941,6 +4059,7 @@ impl App {
                 self.transcript.end_stream();
                 self.transcript.push_notice("cancelled");
                 self.status.turn = TurnState::Cancelled;
+                self.activity = None;
             }
         }
     }
@@ -4053,6 +4172,7 @@ impl App {
         self.question = None;
         self.transcript.end_stream();
         let elapsed = self.turn_clock.take().map(|at| at.elapsed());
+        self.activity = None;
         let ran = self.turn_start.is_some();
         let cancelled = matches!(&result, Ok(outcome) if is_cancelled(&outcome.stop));
         let closing = match &result {

@@ -268,6 +268,8 @@ pub struct SessionSeed {
     pub model: String,
     /// Approval mode the new session starts in.
     pub mode: Mode,
+    /// Reasoning effort the new session starts with, or the provider default.
+    pub effort: Option<niki_config::ReasoningEffort>,
     /// Directory the new session's tools are rooted at.
     pub cwd: PathBuf,
     /// The conversation the worker continues (empty for a fresh session).
@@ -646,6 +648,7 @@ impl SessionSupervisor {
             session_id: None,
             model: model.to_owned(),
             mode: niki_agent::planner_mode(),
+            effort: app.status.effort,
             cwd: PathBuf::from(&app.status.cwd),
             history: Vec::new(),
             stored: Vec::new(),
@@ -957,11 +960,12 @@ impl SessionSupervisor {
             ));
             return false;
         }
-        let (model, mode, cwd) = {
+        let (model, mode, effort, cwd) = {
             let app = self.active_app();
             (
                 app.status.model.clone(),
                 app.status.mode,
+                app.status.effort,
                 PathBuf::from(&app.status.cwd),
             )
         };
@@ -969,6 +973,7 @@ impl SessionSupervisor {
             session_id: None,
             model,
             mode,
+            effort,
             cwd,
             history: history.clone(),
             stored: stored.clone(),
@@ -1035,11 +1040,12 @@ impl SessionSupervisor {
                 app.session_seed(id)
             };
             if let Some((stored, history, seed_cwd, report)) = seeded {
-                let (model, mode, cwd) = {
+                let (model, mode, effort, cwd) = {
                     let app = self.active_app();
                     (
                         app.status.model.clone(),
                         app.status.mode,
+                        app.status.effort,
                         PathBuf::from(&app.status.cwd),
                     )
                 };
@@ -1049,6 +1055,7 @@ impl SessionSupervisor {
                         session_id: Some(id.to_owned()),
                         model,
                         mode,
+                        effort,
                         cwd,
                         history: history.clone(),
                         stored: stored.clone(),
@@ -1384,6 +1391,10 @@ impl SessionSupervisor {
             Command::SelectModel(spec) => {
                 self.sessions[index].app.status.set_model(&spec);
                 self.sessions[index].worker.select_model(spec);
+                Routed::None
+            }
+            Command::SelectEffort(effort) => {
+                self.sessions[index].worker.set_effort(effort);
                 Routed::None
             }
             Command::Compact => {

@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use niki_provider::error::ProviderError;
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
-    AnthropicProvider, ChatRequest, Message, OpenAiProvider, Provider, RetryPolicy, StopKind,
-    StopReason, StreamEvent, ToolSpec, Usage,
+    AnthropicProvider, ChatRequest, Message, OpenAiProvider, Provider, ReasoningEffort,
+    RetryPolicy, StopKind, StopReason, StreamEvent, ToolSpec, Usage,
 };
 
 struct MockResponse {
@@ -222,6 +222,7 @@ fn request() -> ChatRequest {
             schema: serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         }],
         max_tokens: 64,
+        reasoning_effort: None,
     }
 }
 
@@ -1021,6 +1022,42 @@ fn futures_executor_block_on(
         .build()
         .expect("runtime")
         .block_on(stream.collect())
+}
+
+#[test]
+fn reasoning_effort_is_sent_only_when_set_for_both_wire_formats() {
+    let reply = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n";
+    let server = MockServer::start(vec![
+        MockResponse::sse(reply),
+        MockResponse::sse(reply),
+        MockResponse::sse(reply),
+        MockResponse::sse(reply),
+    ]);
+    let openai = OpenAiProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+    let anthropic =
+        AnthropicProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+            .expect("provider");
+
+    let _ = futures_executor_block_on(openai.stream(request()));
+    let mut high = request();
+    high.reasoning_effort = Some(ReasoningEffort::High);
+    let _ = futures_executor_block_on(openai.stream(high));
+    let _ = futures_executor_block_on(anthropic.stream(request()));
+    let mut medium = request();
+    medium.reasoning_effort = Some(ReasoningEffort::Medium);
+    let _ = futures_executor_block_on(anthropic.stream(medium));
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    let default_openai = body_of(&requests[0]);
+    assert!(default_openai.get("reasoning_effort").is_none());
+    let effort_openai = body_of(&requests[1]);
+    assert_eq!(effort_openai["reasoning_effort"], "high");
+    let default_anthropic = body_of(&requests[2]);
+    assert!(default_anthropic.get("output_config").is_none());
+    let effort_anthropic = body_of(&requests[3]);
+    assert_eq!(effort_anthropic["output_config"]["effort"], "medium");
 }
 
 #[test]

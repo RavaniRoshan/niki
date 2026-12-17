@@ -15,7 +15,7 @@ These apply when no dialog is open.
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead (`/steer` is the slash-command fallback). |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord (`/steer` is the slash-command fallback). |
 | `Shift+Enter` | Insert a newline instead of sending. |
-| `Tab` | Put the highlighted slash command in the draft, when the command list is open. On an argument list (`/model `, `/theme `, `/takes `, `/stop `), put the highlighted value in the draft. |
+| `Tab` | Put the highlighted slash command in the draft, when the command list is open. On an argument list (`/model `, `/theme `, `/effort `, `/takes `, `/stop `), put the highlighted value in the draft. |
 | `Esc` | First cancel a pane resize in flight, putting its starting sizes back. With the workspace open, close its top layer: a maximized inspector first, then a focused activity dock, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
 | `Ctrl+C` | Close an open dialog and stop the running turn. It does not leave the app. |
 | `Ctrl+D` | Leave the app. |
@@ -351,6 +351,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/docs` | Print where the documentation lives. |
 | `/duo` | Show both lanes' state and the active goal, or run `/duo <outcome>` with criteria to start a goal with the planner lane enabled after the experimental warning. With `[duo].enabled = true` the live read-only planner worker runs beside the coder under one shared token ledger; `/duo sleep`, `/duo wake`, `/duo pause`, `/duo resume`, `/duo stop` and `/duo solo` control it, `/duo recap` gives a local return summary, `/duo answer <id>` answers a decision, and `/duo target coder\|planner` switches the composer recipient without losing either draft. |
 | `/editor` | Compose the prompt in `$VISUAL`, then `$EDITOR`. |
+| `/effort` | Set the reasoning effort for the running session: `low`, `medium`, `high` or `default`. With no argument, show the current level; the footer and `/status` card show it when set. |
 | `/export` | Write the session to `niki-<id>.md` in the workspace, or to a path you give. |
 | `/review` | Preview a local review summary — selected change, each check's real outcome and freshness, and the approval still waiting — or write it with `/review review.md`. It carries no conversation text, redacts the home path and credential-looking values, stays inside the workspace and never replaces a file. |
 | `/feedback` | Print where to file an issue. |

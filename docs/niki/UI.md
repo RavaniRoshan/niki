@@ -48,10 +48,10 @@ only when they have something to say:
   before the end of the line shows no suggestion.
 - **Command list.** When the draft starts with `/`, the matching commands and
   the highlighted one's description sit under the composer. After `/model `,
-  `/theme `, `/takes ` or `/stop ` the list offers that command's values
-  instead: configured models, palettes, the `/takes` verbs and running
-  background processes. `Tab` takes the highlighted entry; `Enter` sends what
-  was typed unless the highlight was moved.
+  `/theme `, `/effort `, `/takes ` or `/stop ` the list offers that command's
+  values instead: configured models, palettes, effort levels, the `/takes`
+  verbs and running background processes. `Tab` takes the highlighted entry;
+  `Enter` sends what was typed unless the highlight was moved.
 - **Footer.** Two lines: the state contract, then hints and counts.
 
 On the first screen — before any prompt has been sent — the transcript region
@@ -84,11 +84,12 @@ off.
 Line one is the state contract and never carries counts:
 
 ```text
-model · approval mode · branch · turn state · working directory
+model · approval mode · effort (when set) · branch · turn state · working directory
 ```
 
 The branch field appears only inside a repository, and never for a detached
-HEAD. While a turn waits for an answer the state field carries the spinner; a
+HEAD. The effort field (`effort high`) appears only when a level is set, and the
+same level is shown on the `/status` card. While a turn waits for an answer the state field carries the spinner; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
 
@@ -97,6 +98,12 @@ guarded Auto and print a one-time migration notice; `/manual` (or Shift+Tab)
 overrides it at any time. A mode you pin is stored with the session view and
 restored when the session is resumed, narrowed to any configured or project cap
 in force, and a cap refuses an attempt to elevate it with a notice.
+
+The reasoning-effort field comes from `[models].effort`, `--effort` or
+`/effort`; `/effort` with no argument reports the current level, and
+`/effort default` restores the provider's own. Higher levels ask providers
+that support the setting to reason longer; a provider that does not know it
+answers as before.
 
 Line two carries both halves of what is left:
 
@@ -475,17 +482,29 @@ While a turn runs, one line sits directly above the composer — or above the
 attachment row when images are attached:
 
 ```text
-• Working (12s · esc to interrupt)
+✻ Running tests (12s · esc to interrupt)
 ```
 
-The bullet is the activity marker (see Motion); the clock is seconds, then
+The heading names what the turn is doing now, in two or three words. A plain
+model wait reads `Thinking`, then `Thinking harder` after 12 seconds of
+silence and `Taking longer` after 30; the provider reports no reasoning events,
+so the later stages come from elapsed time. Concrete events replace the wait
+phrase as they happen: `Writing response` while text streams, `Reading app.rs`
+or `Editing lib.rs` for file tools, `Running tests` or `Linting code` for a
+recognised shell command, and `Retrying request` or `Shrinking context` for
+provider recovery notices. A phrase never echoes tool arguments.
+
+The leading glyph is the phased star (see Motion); the clock is seconds, then
 `1m 05s`, then `1h 00m 05s`. The clock starts on the first frame that sees a
 working turn and is cleared when the turn stops, so it survives steering,
 approval and cancellation without any of those paths having to remember it.
+A wait for an approval clears the heading and starts a fresh `Thinking` stage
+when work resumes, so time spent on the approval card is not counted as model
+thinking.
 
-The row is the answer to "is it stuck?". Without it, second two and second two
-hundred look identical. It never appears while the app waits for an approval:
-the approval card is the thing to read then.
+The row is the answer to "what is it doing, and is it stuck?". Without it,
+second two and second two hundred look identical. It never appears while the
+app waits for an approval: the approval card is the thing to read then.
 
 ## The attachment row
 
@@ -544,9 +563,9 @@ on it does nothing.
 | Glyph | Where | Meaning |
 | --- | --- | --- |
 | `›` | composer, prompts | input starts here; `>` in ASCII mode |
-| `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | state field while waiting | a turn needs you, one frame per 100 ms |
-| `◌` | state field | reduced motion: waiting, not moving |
-| `•` / `◦` | busy row, a running call | the step is alive; dims every 600 ms |
+| `· ✢ ✳ ✶ ✻ ✽ ✻ ✶ ✳ ✢` | busy row, state field while busy | the turn is alive, one mirrored frame per 100 ms |
+| `✻` | busy row, state field | reduced motion or `progress` off: alive, not moving; `*` in ASCII mode |
+| `•` / `◦` | a running call | the step is alive; dims every 600 ms |
 | `⏺` | answer rows | the model's text |
 | `⚙` | tool rows | the call the model made |
 | `✓` | result rows | the call ran; `+` in ASCII mode |
@@ -556,8 +575,9 @@ on it does nothing.
 A result with nothing to show still gets a row: `✓ shell (no output)`. An empty
 row would read as a lost event.
 
-ASCII mode (`NIKI_ASCII=1`) replaces every marker with an ASCII one: `>`, `|`,
-`*`, `o`, `#`, `+`, `x`, `-`.
+ASCII mode (`NIKI_ASCII=1`) replaces every marker with an ASCII one: `>` for the
+prompt, `. : + x X * X x + :` for the loading pulse, `*`/`o` for the running-call
+marker, and `#`, `+`, `x`, `-` for the result, error and notice rows.
 
 ## Motion
 
@@ -565,13 +585,16 @@ Every time-varying glyph lives in `rust/crates/niki-tui-live/src/motion.rs`:
 
 | Effect | Schedule | Reduced motion |
 | --- | --- | --- |
-| Loading spinner | first frame after 150 ms, then 100 ms per frame, ten frames | static `◌` (`o` in ASCII) |
+| Loading pulse (busy row) | one frame per 100 ms, ten mirrored star frames | static `✻` (`*` in ASCII) |
+| Loading spinner (state field) | first frame after 150 ms, then the same ten frame pulse | static `✻` (`*` in ASCII) |
 | Activity marker | `•`⇄`◦` every 600 ms | static `•` |
 | Window title blink | 500 ms while waiting for an answer | static marker |
 
-A turn that finishes inside 150 ms never shows a frame, so a fast answer does
-not flash one; the busy row itself is drawn at once, so the acknowledgement is
-never delayed.
+The loading pulse grows from a dot to a full star and settles back, so it reads
+as a slow breath rather than a spinning wheel. Every frame is one cell wide,
+so the heading beside it never shifts. A turn that finishes inside 150 ms never
+shows a frame in the state field, so a fast answer does not flash one; the busy
+row itself is drawn at once, so the acknowledgement is never delayed.
 
 The event loop wakes once per 100 ms **only while a turn runs**. An idle session
 draws no frames and writes no title.
@@ -738,10 +761,6 @@ rather than replaced with an empty one.
 Effects that look lively but cost legibility are left out on purpose. Each was
 considered and declined, not forgotten:
 
-- **A rotating verb heading** (a different word every few seconds). The busy row
-  says `Working` and does not change its word. A rotating label is the first
-  thing a screen reader announces on every wake, and the row is a contract:
-  `Working` means working.
 - **A per-cell composer animation** (a drifting starfield or travelling
   highlight in the input area). It redraws the region the person is typing in,
   which is the one place in the app where motion actively costs legibility, and

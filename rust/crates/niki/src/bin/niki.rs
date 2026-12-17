@@ -91,6 +91,9 @@ OPTIONS:
     --root <PATH>         Workspace root (default: the current directory)
     --mode <MODE>         manual, auto or yolo (default: auto; use manual to
                           ask before each action)
+    --effort <LEVEL>      low, medium, high or default (overrides
+                          [models].effort; providers that support it reason
+                          longer at higher levels)
     --allow <SPEC>        Comma-separated shell allow-list, e.g. \"git*,cargo*\"
     --read-only           Refuse the file tools' writes in every mode; shell
                           still follows --mode and --allow
@@ -855,6 +858,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         return export(&options, remainder(&prompt).as_deref());
     }
 
+    let effort = effective_effort(&options, config)?;
     let spec = model_spec(&options, config, config_path)?;
     let (provider_name, _) = split_spec(&spec)?;
     let provider = build_provider(config, provider_name)?;
@@ -901,7 +905,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     // Reported in the `--json` object after the turn: captured before the
     // policy parts move into the delegation and the agent.
     let capabilities = capabilities_json(mode, writes, &allow);
-    let settings = agent_config(&options, &spec, &skills, &instructions)?;
+    let settings = agent_config(&options, &spec, &skills, &instructions, effort)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -955,6 +959,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         spec: spec.clone(),
         system: settings.system.clone(),
         mode,
+        effort: settings.reasoning_effort,
         allow: allow.clone(),
         writes,
         hooks: Arc::clone(&hooks),
@@ -1534,6 +1539,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         .model
         .clone()
         .or_else(|| config.default_model.clone());
+    let effort = effective_effort(&options, &config)?;
     let root = workspace_root(&options)?;
     let execution = execution_profile(&options, &config)?;
     let ctx = ToolContext::new(root.clone())
@@ -1575,6 +1581,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     app.set_writes(writes);
     app.set_mode_cap(mode_cap);
     app.set_restore_mode_pin(!explicit_mode);
+    app.status.set_effort(effort);
     app.refresh_project_policy();
     app.set_execution(execution);
     app.set_branch(git_branch(&ctx.root));
@@ -1768,6 +1775,9 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         move |parts| env_main.agent(parts, &root_cwd, initial_session.clone()),
         provider_main,
     );
+    if effort.is_some() {
+        worker.set_effort(effort);
+    }
     app.set_processes(worker.processes());
     if let Ok(program) = std::env::current_exe() {
         app.set_take_runner(niki_tui_live::takes::TakeRunner {
@@ -1793,6 +1803,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
 /// protocol, the session store and the approval round-trip. Nothing but frames
 /// may reach stdout while this runs; warnings go to stderr.
 fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
+    let effort = effective_effort(&options, &config)?;
     let spec = model_spec(&options, &config, &config_path)?;
     let execution = execution_profile(&options, &config)?;
     let root = workspace_root(&options)?;
@@ -1865,6 +1876,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 model: model.to_owned(),
                 system: system.clone(),
                 max_steps,
+                reasoning_effort: effort,
                 ..AgentConfig::default()
             };
             let hooks = load_hooks(&seed.cwd, &config_home());
@@ -1873,6 +1885,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 spec: spec.clone(),
                 system,
                 mode: seed.mode,
+                effort,
                 allow: allow.clone(),
                 writes: seed.writes,
                 hooks: Arc::clone(&hooks),
@@ -1993,6 +2006,7 @@ struct Delegation {
     spec: String,
     system: String,
     mode: Mode,
+    effort: Option<niki_config::ReasoningEffort>,
     writes: WriteAccess,
     allow: AllowList,
     hooks: Arc<dyn HookRunner>,
@@ -2007,6 +2021,7 @@ impl Delegation {
         let spec = self.spec.clone();
         let system = self.system.clone();
         let mode = self.mode;
+        let effort = self.effort;
         let writes = self.writes;
         let allow = self.allow.clone();
         let hooks = Arc::clone(&self.hooks);
@@ -2022,6 +2037,7 @@ impl Delegation {
                     model: model.to_owned(),
                     system: system.clone(),
                     max_steps: steps,
+                    reasoning_effort: effort,
                     ..AgentConfig::default()
                 };
                 Ok(Agent::new(provider, ctx.clone(), settings)
@@ -2078,6 +2094,7 @@ impl LiveBuildEnv {
             model: model.to_owned(),
             system: (self.system)(),
             max_steps: self.max_steps,
+            reasoning_effort: parts.effort,
             ..AgentConfig::default()
         };
         let delegation = Delegation {
@@ -2085,6 +2102,7 @@ impl LiveBuildEnv {
             spec: parts.model.clone(),
             system: (self.system)(),
             mode: parts.mode,
+            effort: parts.effort,
             allow: self.allow.clone(),
             writes: self.writes,
             hooks: Arc::clone(&self.hooks),
@@ -2127,6 +2145,7 @@ impl LiveBuildEnv {
             model: model.to_owned(),
             system: niki_agent::planner_system(),
             max_steps: self.max_steps,
+            reasoning_effort: parts.effort,
             ..AgentConfig::default()
         };
         let ctx = ToolContext::new(cwd)
@@ -2161,6 +2180,7 @@ impl DecisionModel for ProviderDecisionModel {
             messages: vec![Message::user(payload)],
             tools: Vec::new(),
             max_tokens: self.max_tokens,
+            reasoning_effort: None,
         };
         let mut stream = self.provider.stream(chat);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2218,6 +2238,7 @@ impl SessionFactory for LiveFactory {
         app.refresh_project_policy();
         app.set_execution(self.execution);
         app.set_branch(git_branch(&seed.cwd));
+        app.status.set_effort(seed.effort);
         app.set_approver(true);
         app.set_skills(skill_catalog(&seed.cwd));
         app.set_palette(palette_or_default(config.theme.as_deref()));
@@ -2291,6 +2312,9 @@ impl SessionFactory for LiveFactory {
             move |parts| env.agent(parts, &cwd, session_id.clone()),
             provider,
         );
+        if seed.effort.is_some() {
+            worker.set_effort(seed.effort);
+        }
         app.set_processes(worker.processes());
         (app, worker)
     }
@@ -2302,13 +2326,17 @@ impl SessionFactory for LiveFactory {
             let provider = Arc::clone(&self.provider);
             move |spec: &str| provider(spec)
         };
-        Some(WorkerHandle::spawn_with_handle_and_provider(
+        let planner = WorkerHandle::spawn_with_handle_and_provider(
             &model,
             niki_agent::planner_mode(),
             self.handle.clone(),
             move |parts| env.planner_agent(parts, &cwd),
             provider,
-        ))
+        );
+        if seed.effort.is_some() {
+            planner.set_effort(seed.effort);
+        }
+        Some(planner)
     }
 
     fn decision_model(
@@ -2399,6 +2427,7 @@ struct Options {
     config: Option<PathBuf>,
     root: Option<PathBuf>,
     mode: Option<String>,
+    effort: Option<String>,
     allow: Option<String>,
     read_only: bool,
     sandbox: Option<String>,
@@ -2449,6 +2478,7 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             "--config" => options.config = Some(PathBuf::from(value(&argument, iter.next())?)),
             "--root" => options.root = Some(PathBuf::from(value(&argument, iter.next())?)),
             "--mode" => options.mode = Some(value(&argument, iter.next())?),
+            "--effort" => options.effort = Some(value(&argument, iter.next())?),
             "--allow" => options.allow = Some(value(&argument, iter.next())?),
             "--read-only" => options.read_only = true,
             "--sandbox" => options.sandbox = Some(value(&argument, iter.next())?),
@@ -2669,12 +2699,14 @@ fn agent_config(
     spec: &str,
     skills: &SkillCatalog,
     instructions: &Instructions,
+    effort: Option<niki_config::ReasoningEffort>,
 ) -> Result<AgentConfig> {
     let (_, model) = split_spec(spec)?;
     Ok(AgentConfig {
         model: model.trim().to_owned(),
         system: system_prompt(options, skills, instructions),
         max_steps: options.max_steps.unwrap_or(40),
+        reasoning_effort: effort,
         ..AgentConfig::default()
     })
 }
@@ -2863,6 +2895,21 @@ fn remainder(text: &str) -> Option<String> {
     let _name = words.next();
     let rest = words.next().unwrap_or_default().trim();
     (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// Resolve the reasoning effort from `--effort` or `[models].effort`.
+///
+/// A flag word the vocabulary does not know is a visible error instead of a
+/// silent fallback; `default` clears the configured value for this run.
+fn effective_effort(
+    options: &Options,
+    config: &Config,
+) -> Result<Option<niki_config::ReasoningEffort>> {
+    let Some(raw) = options.effort.as_deref() else {
+        return Ok(config.default_effort);
+    };
+    niki_config::ReasoningEffort::parse_setting(raw)
+        .with_context(|| format!("unknown effort {raw:?}; use low, medium, high or default"))
 }
 
 /// Parse `--mode`: absent means the entry-point default, an unknown word is a
@@ -3237,6 +3284,48 @@ mod tests {
     }
 
     #[test]
+    fn effective_effort_prefers_the_flag_and_rejects_unknown_words() {
+        use niki_config::ReasoningEffort;
+        let config = Config::from_str("[models]\neffort = \"medium\"\n").expect("config");
+        let inherited = Options::default();
+        assert_eq!(
+            effective_effort(&inherited, &config).expect("inherited"),
+            Some(ReasoningEffort::Medium)
+        );
+        let high = Options {
+            effort: Some("HIGH".to_owned()),
+            ..Options::default()
+        };
+        assert_eq!(
+            effective_effort(&high, &config).expect("high"),
+            Some(ReasoningEffort::High)
+        );
+        let cleared = Options {
+            effort: Some("default".to_owned()),
+            ..Options::default()
+        };
+        assert_eq!(effective_effort(&cleared, &config).expect("cleared"), None);
+        let unknown = Options {
+            effort: Some("turbo".to_owned()),
+            ..Options::default()
+        };
+        let error = effective_effort(&unknown, &config).expect_err("unknown");
+        assert!(format!("{error:#}").contains("unknown effort"), "{error:#}");
+
+        let parsed = parse_options(vec![
+            "-n".to_owned(),
+            "hi".to_owned(),
+            "--effort".to_owned(),
+            "low".to_owned(),
+        ])
+        .expect("parses");
+        let Parsed::Run(options) = parsed else {
+            panic!("expected a run");
+        };
+        assert_eq!(options.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
     fn the_entry_policy_resolves_caps_and_project_files_with_provenance() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
@@ -3556,6 +3645,7 @@ mod tests {
             "mock:mock-model",
             &skills,
             &instructions,
+            None,
         )
         .expect("config");
         assert!(settings.system.contains("## Skills"), "{}", settings.system);
@@ -3568,7 +3658,7 @@ mod tests {
             ..Options::default()
         };
         let settings =
-            agent_config(&custom, "mock:mock-model", &skills, &instructions).expect("config");
+            agent_config(&custom, "mock:mock-model", &skills, &instructions, None).expect("config");
         assert!(
             settings.system.starts_with("custom base"),
             "{}",

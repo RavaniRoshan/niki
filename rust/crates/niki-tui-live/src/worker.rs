@@ -37,6 +37,8 @@ pub struct SessionParts {
     pub model: String,
     /// Approval mode in force when the agent was built.
     pub mode: Mode,
+    /// Reasoning effort requested for the agent, or the provider default.
+    pub effort: Option<niki_config::ReasoningEffort>,
     /// The callback that answers a gated command.
     pub approver: Approver,
     /// The handle the screen raises to stop the running turn.
@@ -259,6 +261,7 @@ enum Request {
     },
     Model(String),
     Mode(Mode),
+    Effort(Option<niki_config::ReasoningEffort>),
     Writes(WriteAccess),
     /// Rebuild the agent with the tools registered now, keeping history.
     RefreshTools,
@@ -476,6 +479,7 @@ impl WorkerHandle {
             let mut archive = Archive::new();
             let mut providers = providers;
             let mut mode = mode;
+            let mut effort: Option<niki_config::ReasoningEffort> = None;
             let mut writes: Option<WriteAccess> = None;
             let mut admission: Option<Arc<dyn RequestAdmission>> = None;
             while let Ok(request) = request_rx.recv() {
@@ -531,6 +535,12 @@ impl WorkerHandle {
                         // does not know fails then, with a prompt to blame.
                         agent = None;
                     }
+                    Request::Effort(next) => {
+                        effort = next;
+                        if let Some(agent) = agent.as_mut() {
+                            agent.set_effort(next);
+                        }
+                    }
                     Request::RefreshTools => {
                         // A tool registered after this agent was built (an MCP
                         // server that finished connecting) appears on the next
@@ -556,6 +566,7 @@ impl WorkerHandle {
                             match build(SessionParts {
                                 model: model.clone(),
                                 mode,
+                                effort,
                                 approver: approver_for(&event_tx),
                                 cancel: thread_cancel.clone(),
                             }) {
@@ -796,6 +807,12 @@ impl WorkerHandle {
     /// Tell the running agent the approval mode changed.
     pub fn set_mode(&self, mode: Mode) -> bool {
         self.requests.send(Request::Mode(mode)).is_ok()
+    }
+
+    /// Change the reasoning effort; the running agent takes it on its next
+    /// request, and a rebuilt one starts with it.
+    pub fn set_effort(&self, effort: Option<niki_config::ReasoningEffort>) -> bool {
+        self.requests.send(Request::Effort(effort)).is_ok()
     }
 
     /// Tell the running agent the policy's write access changed.

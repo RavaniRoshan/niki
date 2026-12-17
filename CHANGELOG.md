@@ -10,6 +10,22 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Reasoning effort is a first-class setting. `[models].effort` sets a default,
+  `--effort` overrides it for one run, and `/effort [low|medium|high|default]`
+  changes the running session (no argument reports the level). The level
+  travels on `AgentConfig` to every main, delegated, planner and ACP turn;
+  OpenAI-compatible requests carry `"reasoning_effort"` and Anthropic requests
+  carry `"output_config": {"effort": …}` only when set, so default requests
+  keep their exact wire shape. The footer shows `effort high` after the mode
+  when set, the `/status` card carries an `effort` row, and `/effort` completes
+  its levels in the composer.
+- The busy row narrates the running turn. A mirrored 10-frame star glyph
+  (`. : + x X * X x + :` in ASCII) sits beside a short live phrase: `Thinking`
+  grows to `Thinking harder` after 12 seconds and `Taking longer` after 30,
+  while tool and stream events replace it with the concrete action
+  (`Reading app.rs`, `Running tests`, `Writing response`, `Retrying request`).
+  Reduced motion and the `progress` effect hold a static star; phrases never
+  echo tool arguments.
 - Goal checks report evidence. `/goal` and `/duo` goals now accept only a
   strict final `unmet:` report for the current revision: a bare marker,
   unknown or duplicate criterion ids, quoted earlier markers and stale replies

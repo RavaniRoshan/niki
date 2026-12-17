@@ -77,6 +77,29 @@ models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
 A built-in provider has no model list of its own, so it runs from `--model` or
 the default but does not appear in the picker unless a block adds `models`.
 
+## Reasoning effort
+
+Effort asks the model to spend more or less reasoning before answering:
+
+```toml
+[models]
+default = "groq:openai/gpt-oss-120b"
+effort = "high"
+```
+
+`low`, `medium` and `high` choose a level; `default` keeps the provider's own
+default. `--effort <level>` overrides the configured value for one run, and
+`/effort [low|medium|high|default]` changes it for the running session; with no
+argument `/effort` reports the current level. The footer shows `effort high`
+beside the approval mode and `/status` carries an `effort` row.
+
+On the wire, the OpenAI-compatible adapter sends `"reasoning_effort"` and the
+Anthropic adapter sends `"output_config": {"effort": …}`. When no level is set
+neither field is sent, so requests stay byte-for-byte what they were before the
+setting existed. Support is the provider and model's fact: a model that ignores
+or refuses the field answers as usual, and an error leaves the conversation
+intact so switching level or model retries cleanly.
+
 ## Images
 
 A prompt can carry images: `Ctrl+V` takes the clipboard, a paste of file paths

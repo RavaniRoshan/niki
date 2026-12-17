@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use niki_agent::{ContextReport, SessionUsage, Usage};
+use niki_config::ReasoningEffort;
 use niki_policy::{Mode, WriteAccess};
 
 /// What the running turn is doing, in the words the status bar shows.
@@ -49,6 +50,8 @@ pub struct Status {
     pub model: String,
     /// Approval mode in force.
     pub mode: Mode,
+    /// Reasoning effort requested from the model, when one is set.
+    pub effort: Option<ReasoningEffort>,
     /// Whether the file tools may write at all.
     pub writes: WriteAccess,
     /// What the turn is doing.
@@ -78,6 +81,7 @@ impl Status {
             context_window: window_for(&model),
             model,
             mode,
+            effort: None,
             writes: WriteAccess::default(),
             turn: TurnState::Idle,
             tokens: Usage::default(),
@@ -92,6 +96,18 @@ impl Status {
     /// Say which boundary shell commands run inside.
     pub fn set_execution(&mut self, profile: niki_exec::Profile) {
         self.execution = profile;
+    }
+
+    /// Record the reasoning effort in force, or clear it to the provider
+    /// default.
+    pub fn set_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.effort = effort;
+    }
+
+    /// The effort field shown beside the mode when one is set.
+    fn effort_field(&self) -> Option<String> {
+        self.effort
+            .map(|effort| format!("effort {}", effort.label()))
     }
 
     /// Name the checked-out branch, if the workspace has one.
@@ -139,6 +155,7 @@ impl Status {
     #[must_use]
     pub fn state_line(&self, separator: &str, spinner: Option<char>) -> String {
         let mut fields = vec![self.model.clone(), self.mode.label().to_owned()];
+        fields.extend(self.effort_field());
         if self.writes.is_denied() {
             fields.push(self.writes.label().to_owned());
         }
@@ -158,6 +175,7 @@ impl Status {
     #[must_use]
     pub fn context_line(&self, separator: &str) -> String {
         let mut fields = vec![self.model.clone(), self.mode.label().to_owned()];
+        fields.extend(self.effort_field());
         if self.writes.is_denied() {
             fields.push(self.writes.label().to_owned());
         }
@@ -229,6 +247,191 @@ pub fn format_elapsed(elapsed: Duration) -> String {
         (seconds % 3_600) / 60,
         seconds % 60
     )
+}
+
+/// How long a plain model wait stays `Thinking` before it says
+/// `Thinking harder`.
+pub const THINKING_HARDER_AFTER: Duration = Duration::from_secs(12);
+
+/// How long a plain model wait runs before it says `Taking longer`.
+pub const TAKING_LONGER_AFTER: Duration = Duration::from_secs(30);
+
+/// The busy-row phrase for a plain model wait that has lasted `elapsed`.
+///
+/// The provider reports no reasoning events, so the two later phrases are
+/// derived from silence: a wait long enough to notice says so without
+/// pretending to know what the model is doing between deltas.
+#[must_use]
+pub fn thinking_label(elapsed: Duration) -> &'static str {
+    if elapsed >= TAKING_LONGER_AFTER {
+        "Taking longer"
+    } else if elapsed >= THINKING_HARDER_AFTER {
+        "Thinking harder"
+    } else {
+        "Thinking"
+    }
+}
+
+/// A two-or-three-word label for a tool call, for the busy row.
+///
+/// The arguments come from the model and are treated as untrusted text:
+/// control characters are removed and names are clipped, so a path cannot
+/// inject a terminal escape or push the clock off the row.
+#[must_use]
+pub fn tool_label(name: &str, arguments: &str) -> String {
+    let path = || {
+        argument_str(arguments, &["file_path", "path"])
+            .as_deref()
+            .and_then(file_name)
+            .map(|file| clip_label(file, 20))
+    };
+    match name {
+        "read_file" => path().map_or_else(
+            || "Reading file".to_owned(),
+            |file| format!("Reading {file}"),
+        ),
+        "write_file" => path().map_or_else(
+            || "Writing file".to_owned(),
+            |file| format!("Writing {file}"),
+        ),
+        "edit_file" => path().map_or_else(
+            || "Editing file".to_owned(),
+            |file| format!("Editing {file}"),
+        ),
+        "list_dir" => "Listing files".to_owned(),
+        "grep" => "Searching code".to_owned(),
+        "glob" => "Finding files".to_owned(),
+        "shell" => shell_label(arguments),
+        "web_fetch" => "Fetching page".to_owned(),
+        "web_search" => "Searching web".to_owned(),
+        "request_user_input" => "Waiting for input".to_owned(),
+        "task" => "Running subagent".to_owned(),
+        "tasks" => "Running subagents".to_owned(),
+        "recall" => "Searching archive".to_owned(),
+        _ => {
+            let short = name.rsplit("__").next().unwrap_or(name);
+            let short = short.rsplit('.').next().unwrap_or(short);
+            let short = clip_label(short, 18);
+            if short.is_empty() {
+                "Running tool".to_owned()
+            } else {
+                format!("Calling {short}")
+            }
+        }
+    }
+}
+
+fn argument_str(arguments: &str, keys: &[&str]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+}
+
+/// The last path component, ignoring empty trailing separators.
+fn file_name(path: &str) -> Option<&str> {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.trim().is_empty())
+        .map(str::trim)
+}
+
+/// One line with control characters dropped and a character bound.
+fn clip_label(text: &str, limit: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(limit.saturating_add(1))
+        .collect();
+    if cleaned.chars().count() > limit {
+        format!("{}…", cleaned.chars().take(limit).collect::<String>())
+    } else {
+        cleaned.trim().to_owned()
+    }
+}
+
+/// The busy-row phrase for a shell command, in two or three words.
+///
+/// The command is classified by its first meaningful segment so a long
+/// pipeline does not widen the row or echo a secret from its arguments.
+fn shell_label(arguments: &str) -> String {
+    let Some(command) = argument_str(arguments, &["command"]) else {
+        return "Running command".to_owned();
+    };
+    let segment = command
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split(['&', ';', '|'])
+        .map(str::trim)
+        .find(|segment| !segment.is_empty() && !is_shell_wrapper(segment))
+        .unwrap_or(command.as_str());
+    let mut words = segment
+        .split_whitespace()
+        .filter(|word| !(word.contains('=') && !word.starts_with('-')));
+    let Some(program) = words.next() else {
+        return "Running command".to_owned();
+    };
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let program = program.to_ascii_lowercase();
+    let subcommand = words.next().map(str::to_ascii_lowercase);
+    let sub = subcommand.as_deref();
+    match (program.as_str(), sub) {
+        ("cargo", Some("test" | "nextest")) => "Running tests".to_owned(),
+        ("cargo", Some("bench")) => "Running benchmarks".to_owned(),
+        ("cargo", Some("fmt")) => "Formatting code".to_owned(),
+        ("cargo", Some("clippy")) => "Linting code".to_owned(),
+        ("cargo", Some("build")) => "Building project".to_owned(),
+        ("cargo", Some("check")) => "Checking project".to_owned(),
+        ("cargo", Some("run")) => "Running program".to_owned(),
+        ("cargo", Some("doc")) => "Building docs".to_owned(),
+        ("cargo", Some("add" | "install")) => "Installing packages".to_owned(),
+        ("cargo", _) => "Running cargo".to_owned(),
+        ("npm" | "pnpm" | "yarn" | "bun", Some("test" | "check" | "lint")) => {
+            "Running tests".to_owned()
+        }
+        ("npm" | "pnpm" | "yarn" | "bun", Some("install" | "add" | "i")) => {
+            "Installing packages".to_owned()
+        }
+        ("npm" | "pnpm" | "yarn" | "bun", Some("build")) => "Building project".to_owned(),
+        ("npm" | "pnpm" | "yarn" | "bun", Some("run")) => "Running program".to_owned(),
+        ("npm" | "pnpm" | "yarn" | "bun", _) => "Running script".to_owned(),
+        ("pytest" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit", _) => {
+            "Running tests".to_owned()
+        }
+        ("go", Some("test")) => "Running tests".to_owned(),
+        ("go", Some("build")) => "Building project".to_owned(),
+        ("go", Some("run")) => "Running program".to_owned(),
+        ("go", _) => "Running go".to_owned(),
+        ("git", Some("diff" | "status" | "show" | "log")) => "Checking changes".to_owned(),
+        ("git", Some("commit")) => "Committing changes".to_owned(),
+        ("git", Some("push")) => "Pushing changes".to_owned(),
+        ("git", Some("pull" | "fetch" | "clone")) => "Fetching changes".to_owned(),
+        ("git", Some("checkout" | "switch" | "rebase" | "merge")) => "Updating branch".to_owned(),
+        ("git", _) => "Running git".to_owned(),
+        ("ls" | "dir" | "tree", _) => "Listing files".to_owned(),
+        ("rg" | "grep" | "ag", _) => "Searching code".to_owned(),
+        ("find" | "fd", _) => "Finding files".to_owned(),
+        ("rm" | "mv" | "cp" | "mkdir" | "touch" | "chmod", _) => "Changing files".to_owned(),
+        ("curl" | "wget", _) => "Fetching data".to_owned(),
+        ("cat" | "head" | "tail" | "less", _) => "Reading file".to_owned(),
+        ("make", _) => "Building project".to_owned(),
+        ("python" | "python3" | "node" | "deno" | "ruby" | "perl", _) => {
+            "Running script".to_owned()
+        }
+        ("docker", _) => "Using containers".to_owned(),
+        ("sh" | "bash" | "zsh", _) => "Running shell".to_owned(),
+        _ => "Running command".to_owned(),
+    }
+}
+
+/// Whether a shell segment only sets up the next command (`cd`, an
+/// environment assignment) rather than doing work of its own.
+fn is_shell_wrapper(segment: &str) -> bool {
+    let Some(first) = segment.split_whitespace().next() else {
+        return true;
+    };
+    matches!(first, "cd" | "export" | "source" | "pushd" | "popd")
+        || (first.contains('=') && !first.starts_with('-'))
 }
 
 /// `count` with a comma between each group of three digits.
@@ -418,6 +621,26 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_effort_sits_after_the_mode_and_is_omitted_by_default() {
+        let mut status = status();
+        assert!(!status.context_line(" · ").contains("effort"));
+        status.set_effort(Some(ReasoningEffort::High));
+        assert_eq!(
+            status.state_line(" · ", None),
+            "mock:mock-model · manual · effort high · idle · /work"
+        );
+        assert_eq!(
+            status.context_line(" · "),
+            "mock:mock-model · manual · effort high · /work"
+        );
+        status.set_effort(None);
+        assert_eq!(
+            status.context_line(" · "),
+            "mock:mock-model · manual · /work"
+        );
+    }
+
+    #[test]
     fn a_read_only_session_says_so_after_the_mode() {
         let mut status = status();
         status.writes = WriteAccess::Deny;
@@ -531,6 +754,95 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_secs(3_599)), "59m 59s");
         assert_eq!(format_elapsed(Duration::from_secs(3_600)), "1h 00m 00s");
         assert_eq!(format_elapsed(Duration::from_secs(7_389)), "2h 03m 09s");
+    }
+
+    #[test]
+    fn a_plain_wait_escalates_its_wording_with_time() {
+        assert_eq!(thinking_label(Duration::ZERO), "Thinking");
+        assert_eq!(
+            thinking_label(THINKING_HARDER_AFTER - Duration::from_millis(1)),
+            "Thinking"
+        );
+        assert_eq!(thinking_label(THINKING_HARDER_AFTER), "Thinking harder");
+        assert_eq!(
+            thinking_label(TAKING_LONGER_AFTER - Duration::from_millis(1)),
+            "Thinking harder"
+        );
+        assert_eq!(thinking_label(TAKING_LONGER_AFTER), "Taking longer");
+        assert_eq!(thinking_label(Duration::from_secs(600)), "Taking longer");
+    }
+
+    #[test]
+    fn tool_labels_name_the_action_in_a_few_words() {
+        assert_eq!(
+            tool_label("read_file", r#"{"file_path":"src/app.rs"}"#),
+            "Reading app.rs"
+        );
+        assert_eq!(
+            tool_label("edit_file", r#"{"path":"rust/crates/lib.rs"}"#),
+            "Editing lib.rs"
+        );
+        assert_eq!(
+            tool_label("write_file", r#"{"file_path":""}"#),
+            "Writing file"
+        );
+        assert_eq!(tool_label("list_dir", "{}"), "Listing files");
+        assert_eq!(tool_label("grep", r#"{"pattern":"fn"}"#), "Searching code");
+        assert_eq!(
+            tool_label("glob", r#"{"pattern":"**/*.rs"}"#),
+            "Finding files"
+        );
+        assert_eq!(
+            tool_label("web_fetch", r#"{"url":"https://x"}"#),
+            "Fetching page"
+        );
+        assert_eq!(
+            tool_label("web_search", r#"{"query":"x"}"#),
+            "Searching web"
+        );
+        assert_eq!(tool_label("request_user_input", "{}"), "Waiting for input");
+        assert_eq!(tool_label("task", "{}"), "Running subagent");
+        assert_eq!(tool_label("tasks", "{}"), "Running subagents");
+        assert_eq!(tool_label("recall", "{}"), "Searching archive");
+        assert_eq!(tool_label("mcp__docs__search", "{}"), "Calling search");
+        assert_eq!(tool_label("unknown", "{}"), "Calling unknown");
+        assert_eq!(tool_label("read_file", "not json"), "Reading file");
+    }
+
+    #[test]
+    fn tool_labels_drop_control_characters_and_clip_long_names() {
+        assert_eq!(
+            tool_label("read_file", r#"{"file_path":"a/evil\u001b[31m.rs"}"#),
+            "Reading evil[31m.rs"
+        );
+        let long = tool_label(
+            "read_file",
+            r#"{"file_path":"a/abcdefghijklmnopqrstuvwxyz.rs"}"#,
+        );
+        assert!(long.starts_with("Reading "), "{long}");
+        assert!(long.ends_with('…'), "{long}");
+        assert!(long.chars().count() <= "Reading ".len() + 21, "{long}");
+    }
+
+    #[test]
+    fn shell_labels_classify_the_command_without_echoing_arguments() {
+        let shell = |command: &str| tool_label("shell", &format!(r#"{{"command":"{command}"}}"#));
+        assert_eq!(shell("cargo test --workspace"), "Running tests");
+        assert_eq!(shell("cd rust && cargo clippy -j 2"), "Linting code");
+        assert_eq!(
+            shell("CARGO_TERM_COLOR=never cargo fmt --all"),
+            "Formatting code"
+        );
+        assert_eq!(shell("cargo build --release"), "Building project");
+        assert_eq!(shell("git diff --stat"), "Checking changes");
+        assert_eq!(shell("rg TODO src"), "Searching code");
+        assert_eq!(shell("rm -rf build"), "Changing files");
+        assert_eq!(
+            shell("echo secret-token-123"),
+            "Running command",
+            "arguments are never echoed"
+        );
+        assert_eq!(tool_label("shell", "not json"), "Running command");
     }
 
     #[test]

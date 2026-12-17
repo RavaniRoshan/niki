@@ -118,6 +118,9 @@ impl AnthropicProvider {
                 "cache_control": ephemeral(),
             }]);
         }
+        if let Some(effort) = request.reasoning_effort {
+            body["output_config"] = json!({"effort": effort.label()});
+        }
         body
     }
 }

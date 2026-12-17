@@ -204,7 +204,7 @@ fn a_prompt_and_its_answer_are_drawn_in_the_transcript() {
     let screen = text(&buffer);
     assert!(screen.contains("› hi"), "{screen}");
     assert!(screen.contains("⏺ Hello there."), "{screen}");
-    assert!(screen.contains("• Working ("), "{screen}");
+    assert!(screen.contains("· Writing response ("), "{screen}");
 }
 
 #[test]
@@ -568,7 +568,7 @@ fn the_footer_keeps_the_hints_and_puts_the_counts_on_the_right() {
     }));
     let buffer = render(&mut app, 80, 12);
     assert!(
-        row(&buffer, 7).contains("Working"),
+        row(&buffer, 7).contains("Thinking ("),
         "the live row carries the state: {:?}",
         row(&buffer, 7)
     );
@@ -938,7 +938,7 @@ fn a_busy_turn_gets_a_clocked_row_above_the_composer() {
     // Twelve rows: seven of transcript, the live row, the rule and one line of
     // composer, then the two-line footer.
     let live = row(&buffer, 7);
-    assert!(live.contains("Working (0s"), "{live:?}");
+    assert!(live.contains("· Thinking (0s"), "{live:?}");
     assert!(live.contains("esc to interrupt"), "{live:?}");
     assert!(row(&buffer, 8).starts_with('─'), "{}", row(&buffer, 8));
 

@@ -110,14 +110,18 @@ impl OpenAiProvider {
                 })
             })
             .collect();
-        json!({
+        let mut body = json!({
             "model": request.model,
             "messages": messages,
             "tools": tools,
             "max_tokens": request.max_tokens,
             "stream": true,
             "stream_options": {"include_usage": true},
-        })
+        });
+        if let Some(effort) = request.reasoning_effort {
+            body["reasoning_effort"] = json!(effort.label());
+        }
+        body
     }
 }
 

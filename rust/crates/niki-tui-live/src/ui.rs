@@ -140,8 +140,8 @@ pub(crate) fn adapt_colors(
     }
 }
 
-/// The live turn row: an animated bullet, the heading, the clock and the way
-/// out.
+/// The live turn row: an animated star, the activity heading, the clock and
+/// the way out.
 ///
 /// It sits directly above the composer, so the two things a person reaches for
 /// while a turn runs — reading that it is alive and stopping it — are the same

@@ -30,7 +30,7 @@ pub struct ArgumentSources {
 }
 
 /// The commands whose argument completes.
-pub const COMPLETING: &[&str] = &["/model", "/theme", "/takes", "/stop"];
+pub const COMPLETING: &[&str] = &["/model", "/theme", "/takes", "/stop", "/effort"];
 
 /// The verbs `/takes` accepts after it.
 const TAKES_VERBS: &[(&str, &str)] = &[
@@ -42,6 +42,14 @@ const TAKES_VERBS: &[(&str, &str)] = &[
     ("drop", "Remove every take and its worktree"),
     ("2", "Run the prompt that follows as two takes"),
     ("3", "Run the prompt that follows as three takes"),
+];
+
+/// The levels `/effort` accepts, plus the word that clears it.
+const EFFORT_VALUES: &[(&str, &str)] = &[
+    ("low", "A short reasoning pass"),
+    ("medium", "A balanced reasoning pass"),
+    ("high", "A longer reasoning pass"),
+    ("default", "Use the provider's own default"),
 ];
 
 /// The argument list for one draft, with the row under the highlight.
@@ -74,6 +82,13 @@ impl ArgumentCompletion {
             "/theme" => sources.themes.clone(),
             "/stop" => sources.processes.clone(),
             "/takes" => TAKES_VERBS
+                .iter()
+                .map(|(value, note)| Choice {
+                    value: (*value).to_owned(),
+                    note: (*note).to_owned(),
+                })
+                .collect(),
+            "/effort" => EFFORT_VALUES
                 .iter()
                 .map(|(value, note)| Choice {
                     value: (*value).to_owned(),
@@ -215,6 +230,13 @@ mod tests {
         assert_eq!(values("/theme ").len(), 3);
         assert_eq!(values("/stop "), vec!["1", "2"]);
         assert!(values("/takes ").contains(&"keep".to_owned()));
+        assert_eq!(values("/effort "), vec!["low", "medium", "high", "default"]);
+    }
+
+    #[test]
+    fn an_effort_word_narrows_to_the_matching_level() {
+        assert_eq!(values("/effort hi"), vec!["high"]);
+        assert_eq!(values("/effort d"), vec!["default"]);
     }
 
     #[test]

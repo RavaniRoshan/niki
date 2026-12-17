@@ -28,6 +28,7 @@ pub mod sse;
 pub use anthropic::AnthropicProvider;
 pub use error::ProviderError;
 pub use image::{Image, ImageError, MAX_IMAGE_BYTES, MAX_IMAGES, MediaType};
+pub use niki_config::ReasoningEffort;
 pub use openai::OpenAiProvider;
 pub use retry::RetryPolicy;
 
@@ -177,6 +178,8 @@ pub struct ChatRequest {
     pub tools: Vec<ToolSpec>,
     /// Upper bound on the answer.
     pub max_tokens: u32,
+    /// Reasoning effort to request, or the provider's own default when unset.
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Token accounting for the turn, when the provider reports it.

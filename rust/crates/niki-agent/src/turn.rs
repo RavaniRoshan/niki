@@ -11,8 +11,8 @@ use niki_hooks::{
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
-    ChatRequest, Image, Message, Provider, ProviderError, Role, StopReason, StreamEvent, ToolCall,
-    ToolSpec, Usage,
+    ChatRequest, Image, Message, Provider, ProviderError, ReasoningEffort, Role, StopReason,
+    StreamEvent, ToolCall, ToolSpec, Usage,
 };
 use niki_tools::{Asker, CallOrigin, CommandOutcome, Registry, ToolContext, ToolOutput};
 use serde_json::{Map, Value};
@@ -103,6 +103,8 @@ pub struct AgentConfig {
     /// Whether the system prompt ends with the environment section: the
     /// workspace root, the platform and shell, the date and the git branch.
     pub environment: bool,
+    /// Reasoning effort to request, or the provider's own default when unset.
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 impl Default for AgentConfig {
@@ -114,6 +116,7 @@ impl Default for AgentConfig {
             max_tokens: 8_192,
             context_window: None,
             environment: true,
+            reasoning_effort: None,
         }
     }
 }
@@ -410,6 +413,17 @@ impl Agent {
     /// model reads the new file without the session restarting.
     pub fn set_system(&mut self, system: impl Into<String>) {
         self.config.system = system.into();
+    }
+
+    /// Change the reasoning effort for the next request.
+    pub fn set_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.config.reasoning_effort = effort;
+    }
+
+    /// The reasoning effort currently requested, if any.
+    #[must_use]
+    pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.config.reasoning_effort
     }
 
     /// The mode currently in force.
@@ -1046,6 +1060,7 @@ impl Agent {
             messages,
             tools,
             max_tokens: self.config.max_tokens,
+            reasoning_effort: self.config.reasoning_effort,
         }
     }
 

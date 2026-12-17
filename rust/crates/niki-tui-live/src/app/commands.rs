@@ -81,6 +81,30 @@ impl App {
                 self.open_models();
                 None
             }
+            SlashCommand::Effort(argument) => {
+                let Some(raw) = argument.as_deref() else {
+                    let current = self
+                        .status
+                        .effort
+                        .map_or("provider default", |effort| effort.label())
+                        .to_owned();
+                    self.transcript.push_notice(format!(
+                        "reasoning effort: {current} (use /effort low, medium, high or default)"
+                    ));
+                    return None;
+                };
+                let Some(effort) = niki_config::ReasoningEffort::parse_setting(raw) else {
+                    self.transcript.push_notice(format!(
+                        "unknown reasoning effort {raw:?}; use low, medium, high or default"
+                    ));
+                    return None;
+                };
+                self.status.set_effort(effort);
+                let label = effort.map_or("provider default", |effort| effort.label());
+                self.transcript
+                    .push_notice(format!("reasoning effort: {label}"));
+                Some(Command::SelectEffort(effort))
+            }
             SlashCommand::Skills => {
                 self.show_skills();
                 None

@@ -24,6 +24,9 @@ pub enum SlashCommand {
     Theme(Option<String>),
     /// Open the model picker, or switch to a spec directly.
     Model(Option<String>),
+    /// Set the reasoning effort for the running session, or show it with no
+    /// argument. `low`, `medium`, `high` choose a level; `default` clears it.
+    Effort(Option<String>),
     /// Empty the transcript view and start a new session.
     Clear,
     /// Start a new session, which is what `/clear` has always meant.
@@ -215,6 +218,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/editor",
         summary: "Compose the prompt in $EDITOR",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/effort",
+        summary: "Set reasoning effort: low, medium, high or default",
         aliases: &[],
     },
     CommandInfo {
@@ -431,11 +439,6 @@ pub const ROADMAP: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
-        name: "/effort",
-        summary: "Set reasoning effort for the current model",
-        aliases: &[],
-    },
-    CommandInfo {
         name: "/line-numbers",
         summary: "Show or hide line numbers in diffs",
         aliases: &[],
@@ -532,6 +535,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/theme" => SlashCommand::Theme(argument),
         "/mcp" => SlashCommand::Mcp,
         "/model" => SlashCommand::Model(argument),
+        "/effort" => SlashCommand::Effort(argument),
         "/clear" => SlashCommand::Clear,
         "/new" => SlashCommand::New,
         "/compact" => SlashCommand::Compact,
@@ -617,6 +621,11 @@ mod tests {
             (SlashCommand::ContextDoctor, "/context-doctor"),
             (SlashCommand::Diff(None), "/diff"),
             (SlashCommand::Editor, "/editor"),
+            (SlashCommand::Effort(None), "/effort"),
+            (
+                SlashCommand::Effort(Some("high".to_owned())),
+                "/effort high",
+            ),
             (SlashCommand::Docs, "/docs"),
             (SlashCommand::Feedback, "/feedback"),
             (SlashCommand::Export(None), "/export"),
@@ -696,7 +705,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 54);
+        assert_eq!(listed.len(), 55);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

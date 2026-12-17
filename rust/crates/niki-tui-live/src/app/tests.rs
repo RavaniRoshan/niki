@@ -1484,6 +1484,48 @@ fn the_model_commands_open_the_picker_or_switch_directly() {
 }
 
 #[test]
+fn the_effort_command_sets_clears_reports_and_rejects_unknown_values() {
+    let mut app = app();
+    type_text(&mut app, "/effort");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let last = app.transcript.rows().last().expect("a notice").text.clone();
+    assert!(last.contains("provider default"), "{last}");
+
+    type_text(&mut app, "/effort high");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SelectEffort(Some(
+            niki_config::ReasoningEffort::High
+        )))
+    );
+    assert_eq!(
+        app.status.effort,
+        Some(niki_config::ReasoningEffort::High),
+        "the screen records the level at once"
+    );
+    assert!(app.status.state_line(" · ", None).contains("effort high"));
+
+    type_text(&mut app, "/effort");
+    press(&mut app, KeyCode::Enter);
+    let last = app.transcript.rows().last().expect("a notice").text.clone();
+    assert!(last.contains("reasoning effort: high"), "{last}");
+
+    type_text(&mut app, "/effort default");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SelectEffort(None))
+    );
+    assert_eq!(app.status.effort, None);
+
+    type_text(&mut app, "/effort turbo");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let last = app.transcript.rows().last().expect("a notice").text.clone();
+    assert!(last.contains("unknown reasoning effort"), "{last}");
+    assert!(last.contains("medium"), "{last}");
+    assert_eq!(app.status.effort, None);
+}
+
+#[test]
 fn the_theme_command_selects_a_palette_by_name_or_cycles() {
     let mut app = app();
     type_text(&mut app, "/theme mono");
@@ -1714,18 +1756,18 @@ fn the_spinner_animates_only_when_it_may() {
     app.set_motion(Motion::Reduced);
     assert_eq!(
         app.spinner(),
-        Some('◌'),
-        "reduced motion keeps a static marker"
+        Some('✻'),
+        "reduced motion keeps a static star"
     );
-    assert!(app.status_line().contains('◌'));
-    assert!(!app.status_line().contains('⠋'));
+    assert!(app.status_line().contains("waiting for you ✻"));
+    assert!(!app.status_line().contains(motion::UNICODE_LOADING[1]));
 
     app.set_motion(Motion::Full);
     app.set_glyphs(GlyphMode::Ascii);
     let frame = app.spinner().expect("a frame while working");
     assert!(frame.is_ascii(), "{frame}");
     app.set_motion(Motion::Reduced);
-    assert_eq!(app.spinner(), Some('o'), "the ASCII resting glyph");
+    assert_eq!(app.spinner(), Some('*'), "the ASCII resting star");
 }
 
 #[test]
@@ -1768,6 +1810,131 @@ fn the_activity_marker_blinks_and_holds_still_without_motion() {
     app.set_glyphs(GlyphMode::Ascii);
     app.spinner = 0;
     assert_eq!(app.activity_glyph(), '*');
+}
+
+#[test]
+fn the_busy_row_names_what_the_turn_is_doing() {
+    let mut app = app();
+    app.status.turn = TurnState::Working;
+    app.sync_turn_clock();
+    let started = app.turn_clock.expect("the clock starts with the turn");
+
+    let line = app.working_line_at(started).expect("busy row");
+    assert!(line.starts_with("· Thinking ("), "{line}");
+    assert!(line.contains("esc to interrupt"), "{line}");
+
+    let harder = app
+        .working_line_at(started + crate::status::THINKING_HARDER_AFTER)
+        .expect("busy row");
+    assert!(harder.starts_with("· Thinking harder ("), "{harder}");
+
+    let longer = app
+        .working_line_at(started + crate::status::TAKING_LONGER_AFTER)
+        .expect("busy row");
+    assert!(longer.starts_with("· Taking longer ("), "{longer}");
+}
+
+#[test]
+fn events_update_the_busy_row_phrase() {
+    let mut app = app();
+    app.status.turn = TurnState::Working;
+    app.sync_turn_clock();
+    let now = app.turn_clock.expect("the clock starts with the turn");
+
+    app.apply(AgentEvent::ToolStart {
+        name: "read_file".to_owned(),
+        arguments: r#"{"file_path":"src/app.rs"}"#.to_owned(),
+    });
+    let line = app.working_line_at(now).expect("busy row");
+    assert!(line.contains("Reading app.rs ("), "{line}");
+
+    app.apply(AgentEvent::ToolEnd {
+        name: "read_file".to_owned(),
+        output: "ok".to_owned(),
+        is_error: false,
+        execution: None,
+    });
+    let line = app.working_line_at(now).expect("busy row");
+    assert!(line.contains("Thinking ("), "{line}");
+
+    app.apply(AgentEvent::Text("hi".to_owned()));
+    let line = app.working_line_at(now).expect("busy row");
+    assert!(line.contains("Writing response ("), "{line}");
+
+    app.apply(AgentEvent::Notice(
+        "provider busy; retrying in 2s".to_owned(),
+    ));
+    let line = app.working_line_at(now).expect("busy row");
+    assert!(line.contains("Retrying request ("), "{line}");
+
+    app.apply(AgentEvent::Notice(
+        "the conversation is too long for the model; shrinking it and retrying".to_owned(),
+    ));
+    let line = app.working_line_at(now).expect("busy row");
+    assert!(line.contains("Shrinking context ("), "{line}");
+
+    app.apply(AgentEvent::Cancelled);
+    assert_eq!(app.working_line_at(now), None);
+    assert_eq!(app.activity, None);
+}
+
+#[test]
+fn a_wait_for_an_answer_starts_a_fresh_thinking_stage() {
+    let mut app = app();
+    app.status.turn = TurnState::Working;
+    app.sync_turn_clock();
+    let started = app.turn_clock.expect("the clock starts with the turn");
+
+    app.status.turn = TurnState::Waiting;
+    app.sync_turn_clock();
+    assert_eq!(app.activity, None);
+    assert!(
+        app.working_line_at(started + crate::status::TAKING_LONGER_AFTER)
+            .is_none(),
+        "no live row while the approval card owns the screen"
+    );
+
+    app.status.turn = TurnState::Working;
+    app.sync_turn_clock();
+    let back = Instant::now();
+    let line = app.working_line_at(back).expect("busy row");
+    assert!(
+        line.contains("Thinking ("),
+        "the stage is measured from the return to work: {line}"
+    );
+}
+
+#[test]
+fn the_loading_glyph_pulses_and_holds_a_star_without_motion() {
+    let mut app = app();
+    app.status.turn = TurnState::Working;
+    assert_eq!(app.loading_glyph(), motion::UNICODE_LOADING[0]);
+    app.tick();
+    assert_eq!(app.loading_glyph(), motion::UNICODE_LOADING[1]);
+    app.tick();
+    assert_eq!(app.loading_glyph(), motion::UNICODE_LOADING[2]);
+
+    app.set_motion(Motion::Reduced);
+    assert_eq!(app.loading_glyph(), motion::RESTING_UNICODE);
+    app.set_motion(Motion::Full);
+    app.set_effects(Effects {
+        progress: false,
+        ..Effects::ALL
+    });
+    assert_eq!(
+        app.loading_glyph(),
+        motion::RESTING_UNICODE,
+        "the effect off still leaves a marker"
+    );
+
+    app.set_effects(Effects::ALL);
+    app.set_glyphs(GlyphMode::Ascii);
+    app.spinner = 0;
+    assert_eq!(app.loading_glyph(), motion::ASCII_LOADING[0]);
+    app.tick();
+    assert_eq!(app.loading_glyph(), motion::ASCII_LOADING[1]);
+    app.set_motion(Motion::Reduced);
+    assert_eq!(app.loading_glyph(), motion::RESTING_ASCII);
 }
 
 #[test]
