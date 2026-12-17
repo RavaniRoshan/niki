@@ -4784,6 +4784,20 @@ fn the_footer_json_names_the_session_and_leaves_unknown_facts_out() {
         json.get("context").is_none(),
         "a context reading the agent never reported is omitted"
     );
+    assert!(
+        json.get("effort").is_none(),
+        "the provider default effort is omitted"
+    );
+}
+
+#[test]
+fn the_footer_json_carries_a_set_effort_level() {
+    let mut app = app();
+    app.status
+        .set_effort(Some(niki_config::ReasoningEffort::High));
+    let json: serde_json::Value =
+        serde_json::from_str(&app.status_script_json()).expect("valid JSON");
+    assert_eq!(json["effort"], "high");
 }
 
 #[test]

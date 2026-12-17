@@ -25,7 +25,8 @@ The product is a single Rust binary, distributed as one archive per platform.
   while tool and stream events replace it with the concrete action
   (`Reading app.rs`, `Running tests`, `Writing response`, `Retrying request`).
   Reduced motion and the `progress` effect hold a static star; phrases never
-  echo tool arguments.
+  echo tool arguments. The `[status_line]` JSON also carries `effort` when a
+  level is set.
 - Goal checks report evidence. `/goal` and `/duo` goals now accept only a
   strict final `unmet:` report for the current revision: a bare marker,
   unknown or duplicate criterion ids, quoted earlier markers and stale replies

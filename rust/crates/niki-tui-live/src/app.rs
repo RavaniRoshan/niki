@@ -1403,8 +1403,8 @@ impl App {
     /// Run the footer program when the state it describes has changed.
     ///
     /// One run per distinct state: the signature covers the turn, the mode, the
-    /// write switch, the queue, the model, the branch, the directory and the
-    /// context reading. A run still in flight is killed when a newer one
+    /// effort, the write switch, the queue, the model, the branch, the directory
+    /// and the context reading. A run still in flight is killed when a newer one
     /// starts, so the footer never shows an old state.
     pub fn sync_status_script(&mut self) {
         if self.status_script.is_none() {
@@ -1450,9 +1450,10 @@ impl App {
     /// What the state signature names, so a change starts one run.
     fn status_script_signature_now(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.status.turn.label(),
             self.status.mode.label(),
+            self.status.effort.map_or("", |effort| effort.label()),
             self.status.writes.label(),
             self.queued.len(),
             self.status.model,
@@ -1509,6 +1510,9 @@ impl App {
             serde_json::Value::from(self.status.writes.label()),
         );
         root.insert("mode".to_owned(), serde_json::Value::Object(mode));
+        if let Some(effort) = self.status.effort {
+            root.insert("effort".to_owned(), serde_json::Value::from(effort.label()));
+        }
         root.insert(
             "turn".to_owned(),
             serde_json::json!({ "state": self.status.turn.label() }),
