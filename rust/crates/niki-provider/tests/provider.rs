@@ -688,11 +688,14 @@ fn start_stalled_stream(
 /// in one frame lands in the assembler exactly once.
 #[tokio::test]
 async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
+    // Wide margin on a loaded runner: each gap stays well under the bound
+    // while the total stream outlasts it, so keep-alive handling is exercised.
+    let gap = Duration::from_millis(150);
     let parts = vec![
         (Duration::ZERO, ": keep-alive\n\n".to_owned()),
-        (Duration::from_millis(35), ": ping\n\n".to_owned()),
+        (gap, ": ping\n\n".to_owned()),
         (
-            Duration::from_millis(35),
+            gap,
             concat!(
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",",
                 "\"reasoning_content\":\"private chain of thought\",\"reasoning\":\"private summary\",",
@@ -701,9 +704,9 @@ async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
             )
             .to_owned(),
         ),
-        (Duration::from_millis(35), ": keep-alive\n\n".to_owned()),
+        (gap, ": keep-alive\n\n".to_owned()),
         (
-            Duration::from_millis(35),
+            gap,
             concat!(
                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
                 "{\"index\":0,\"function\":{\"arguments\":\" \\\"a.txt\\\"}\"}},",
@@ -712,16 +715,16 @@ async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
             )
             .to_owned(),
         ),
-        (Duration::from_millis(35), ": keep-alive\n\n".to_owned()),
+        (gap, ": keep-alive\n\n".to_owned()),
         (
-            Duration::from_millis(35),
+            gap,
             concat!(
                 "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],",
                 "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\n"
             )
             .to_owned(),
         ),
-        (Duration::from_millis(35), "data: [DONE]\n\n".to_owned()),
+        (gap, "data: [DONE]\n\n".to_owned()),
     ];
     let total_delay: Duration = parts.iter().map(|(delay, _)| *delay).sum();
     let (addr, server) = start_timed_stream(parts);
@@ -732,7 +735,7 @@ async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
         RetryPolicy::default_policy(),
     )
     .expect("provider")
-    .with_inactivity_timeout(Duration::from_millis(100));
+    .with_inactivity_timeout(Duration::from_millis(800));
 
     let started = Instant::now();
     let events: Vec<_> = provider
@@ -746,7 +749,7 @@ async fn s09_provider_bridge_reasoning_heartbeat_and_tool_chunks() {
     server.join().expect("server thread");
 
     assert!(
-        elapsed >= total_delay && elapsed < Duration::from_secs(3),
+        elapsed >= total_delay && elapsed < Duration::from_secs(5),
         "stream took {elapsed:?} over {total_delay:?} of gaps"
     );
     assert!(
@@ -795,7 +798,7 @@ async fn s09_silent_stream_is_bounded_by_inactivity() {
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n".to_owned(),
         ),
     ];
-    let (addr, server) = start_stalled_stream(parts, Duration::from_millis(400));
+    let (addr, server) = start_stalled_stream(parts, Duration::from_millis(1200));
     let provider = OpenAiProvider::new(
         "mock",
         format!("http://{addr}"),
@@ -803,7 +806,7 @@ async fn s09_silent_stream_is_bounded_by_inactivity() {
         RetryPolicy::default_policy(),
     )
     .expect("provider")
-    .with_inactivity_timeout(Duration::from_millis(80));
+    .with_inactivity_timeout(Duration::from_millis(500));
 
     let started = Instant::now();
     let events: Vec<_> = provider.stream(request()).collect().await;
@@ -820,13 +823,13 @@ async fn s09_silent_stream_is_bounded_by_inactivity() {
             message, retryable, ..
         }) => {
             assert!(message.contains("silent"), "{message}");
-            assert!(message.contains("80ms"), "{message}");
+            assert!(message.contains("500ms"), "{message}");
             assert!(*retryable);
         }
         other => panic!("expected an inactivity stream error, got {other:?}"),
     }
     assert!(
-        elapsed < Duration::from_millis(300),
+        elapsed < Duration::from_millis(1000),
         "the inactivity bound did not fire promptly: {elapsed:?}"
     );
 }

@@ -414,10 +414,11 @@ fn diagnostics_and_children_never_leak_a_fixture_provider_secret() {
         "public export leaked: {markdown}"
     );
 
-    let (child_url, _child_seen) = serve(vec![
-        shell_command_turn("printf '%s' \"${NIKI_TEST_KEY:-missing}\" > env-check.txt"),
-        answer_turn(),
-    ]);
+    #[cfg(windows)]
+    let env_probe = "if defined NIKI_TEST_KEY (echo %NIKI_TEST_KEY%>env-check.txt) else (echo missing>env-check.txt)";
+    #[cfg(not(windows))]
+    let env_probe = "printf '%s' \"${NIKI_TEST_KEY:-missing}\" > env-check.txt";
+    let (child_url, _child_seen) = serve(vec![shell_command_turn(env_probe), answer_turn()]);
     let child_config_dir = tempfile::tempdir().expect("config");
     let child_config = child_config_dir.path().join("config.toml");
     write_config(&child_config, &child_url);
@@ -444,7 +445,11 @@ fn diagnostics_and_children_never_leak_a_fixture_provider_secret() {
         String::from_utf8_lossy(&child.stderr)
     );
     let observed = std::fs::read_to_string(workspace.path().join("env-check.txt")).expect("file");
-    assert_eq!(observed, "missing", "the child saw the credential variable");
+    assert_eq!(
+        observed.trim(),
+        "missing",
+        "the child saw the credential variable"
+    );
     assert!(
         !String::from_utf8_lossy(&child.stdout).contains(MARKER),
         "{}",
