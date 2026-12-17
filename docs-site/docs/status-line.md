@@ -1,6 +1,6 @@
 # Status line
 
-The footer has two rows: the state line (model, mode, branch, turn state,
+The footer has two rows: the state line (model, mode, effort, branch, turn state,
 directory) and the key hints with token counts. A program you configure can
 draw those rows instead, so the footer can carry anything the session can
 describe — a ticket number, the time, a CI status.
@@ -29,8 +29,8 @@ The program is started with the session JSON on its standard input, and
 `COLUMNS` and `LINES` set to the terminal size. It prints the footer lines on its
 standard output.
 
-- One run per distinct state: the turn, the mode, the write switch, the queue,
-  the model, the branch, the directory and the context reading.
+- One run per distinct state: the turn, the mode, the effort, the write switch,
+  the queue, the model, the branch, the directory and the context reading.
 - A run still in flight when a newer state arrives is killed, so the footer never
   shows output for a state the session has left.
 - A run that takes longer than two seconds is killed and its output ignored.
@@ -52,6 +52,7 @@ standard output.
   "model": { "id": "groq:openai/gpt-oss-120b", "provider": "groq" },
   "workspace": { "cwd": "/home/dev/app", "git_branch": "main" },
   "mode": { "approval": "manual", "writes": "allow writes" },
+  "effort": "high",
   "turn": { "state": "idle" },
   "queue": { "length": 0 },
   "context": { "window_size": 200000, "used_percentage": 41 },
@@ -69,6 +70,7 @@ standard output.
 | `workspace.git_branch` | The checked-out branch. Absent outside a repository or on a detached head. |
 | `mode.approval` | `manual`, `auto` or `yolo`. |
 | `mode.writes` | `allow writes` or `read-only`, the `--read-only` switch. |
+| `effort` | `low`, `medium` or `high`. Absent when the provider default applies. |
 | `turn.state` | `idle`, `working`, `waiting for you`, `cancelled` or `failed`. |
 | `queue.length` | Prompts typed while a turn ran and not yet sent. |
 | `context.window_size` | The model's context window, when the session knows one. |

@@ -38,6 +38,13 @@ check with its real exit code. Pin a hunk, attach it to your next line, and
 puts back the files the last turn changed, and leaves alone any file you edited
 since.
 
+While a turn runs, the busy row answers "what is it doing, and is it stuck?":
+a mirrored 10-frame phased star, a phrase of two or three words — `Thinking`,
+`Thinking harder` after 12 seconds, `Taking longer` after 30, `Reading
+client.rs`, `Running tests` — and a live clock with the interrupt key. Reasoning
+effort is one setting (`[models].effort`, `--effort`, `/effort`) and the footer
+carries `effort high` beside the approval mode, branch and directory.
+
 It is one native executable built from [`rust/`](rust/): the turn loop, the
 providers, the tools, the policy, the sessions, the MCP client, and the
 full-screen UI. There is no interpreter to install, no virtual environment to
@@ -168,7 +175,7 @@ niki --help                      # every flag
 ```
 
 Type a request and press Enter. `Shift+Tab` cycles approval modes, `/model`
-picks a provider and model, `/theme` changes the palette, `/resume` restores a
+picks a provider and model, `/effort` sets the reasoning level, `/theme` changes the palette, `/resume` restores a
 saved session, `/threads` browses them, `/context` shows what the conversation
 costs, `/diff` renders the working tree, and `/help` lists every command.
 

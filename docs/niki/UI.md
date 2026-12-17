@@ -26,6 +26,17 @@ ollama:test-model · auto · idle · ~/project
 / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
 ```
 
+While a turn runs, one row joins the screen and the state line drops the turn
+state because that row already names it:
+
+```text
+  ✻ Running tests (12s · esc to interrupt)
+──────────────────────────────────────────────────────────────────────────
+› Ask Niki to do anything
+groq:openai/gpt-oss-120b · manual · effort high · main · ~/project
+/ commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit  ctx 12% · 1,200 tok
+```
+
 Six regions, top to bottom; the busy row and the attachment row each cost a row
 only when they have something to say:
 
@@ -89,7 +100,7 @@ model · approval mode · effort (when set) · branch · turn state · working d
 
 The branch field appears only inside a repository, and never for a detached
 HEAD. The effort field (`effort high`) appears only when a level is set, and the
-same level is shown on the `/status` card. While a turn waits for an answer the state field carries the spinner; a
+same level is shown on the `/status` card. While a turn waits for an answer the state field carries the phased star; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
 
@@ -702,7 +713,7 @@ theme = "niki"          # niki, high-contrast, colorblind, mono
 motion = "full"         # full or reduced
 glyphs = "unicode"      # unicode or ascii
 welcome = true          # the first-screen block
-progress = true         # the spinner beside the turn state
+progress = true         # the phased star beside the turn state
 shimmer = true          # the running-tool marker
 title = true            # the terminal window title
 ```

@@ -35,8 +35,14 @@ features:
   - title: Headless or editor-driven
     details: niki -n runs one prompt, writes the answer to stdout and tool activity to stderr, and exits 0, 1, 2, 124 or 130. niki --acp serves the Agent Client Protocol on stdin/stdout so an editor can drive the same agent.
   - title: Accessible by construction
-    details: Four palettes with WCAG contrast measured in the test suite, an ASCII glyph mode, and a reduced-motion setting.
+    details: Four palettes with WCAG contrast measured in the test suite, an ASCII glyph mode, and a reduced-motion setting that holds the phased star still.
+  - title: A live terminal interface
+    details: A phased-star busy row names what the turn is doing in two or three words with a live clock (`Thinking`, `Reading app.rs`, `Running tests`). Reasoning effort sits in the footer beside the mode, `/effort` switches it live, and a running call pulses its marker every 600 ms.
 ---
+
+<img src="/demo.gif" width="780" style="display:block;margin:0 auto" alt="A Niki Agent turn in the terminal: the phased-star busy row names each step beside a live clock while tool calls, a failing test, an edit and a passing run leave one-line rows; the footer shows the branch and effort high.">
+
+<p align="center"><sub>A scripted turn in the real interface: phased-star busy row with a short live activity label, the failing test and fix, and a footer carrying the model, approval mode, branch and reasoning effort.</sub></p>
 
 ## Install
 

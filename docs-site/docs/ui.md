@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: c9c17e7abc3bf21be3e782d4c843fe0ef4d9b13040ec2152772e4130b26962bc
+  source-sha256: b053ea1c02bf0576414adacfc1597b8f88fc8e09e50af8d45b15c65a00a91f62
 -->
 # Niki Agent — the interface
 
@@ -29,6 +29,17 @@ claim here is covered by a `TestBackend` buffer test in
 › Ask Niki to do anything
 ollama:test-model · auto · idle · ~/project
 / commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
+```
+
+While a turn runs, one row joins the screen and the state line drops the turn
+state because that row already names it:
+
+```text
+  ✻ Running tests (12s · esc to interrupt)
+──────────────────────────────────────────────────────────────────────────
+› Ask Niki to do anything
+groq:openai/gpt-oss-120b · manual · effort high · main · ~/project
+/ commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit  ctx 12% · 1,200 tok
 ```
 
 Six regions, top to bottom; the busy row and the attachment row each cost a row
@@ -94,7 +105,7 @@ model · approval mode · effort (when set) · branch · turn state · working d
 
 The branch field appears only inside a repository, and never for a detached
 HEAD. The effort field (`effort high`) appears only when a level is set, and the
-same level is shown on the `/status` card. While a turn waits for an answer the state field carries the spinner; a
+same level is shown on the `/status` card. While a turn waits for an answer the state field carries the phased star; a
 working turn does not, because the busy row already says so, one line up. When
 prompts are queued the count is appended (`queued 2`).
 
@@ -707,7 +718,7 @@ theme = "niki"          # niki, high-contrast, colorblind, mono
 motion = "full"         # full or reduced
 glyphs = "unicode"      # unicode or ascii
 welcome = true          # the first-screen block
-progress = true         # the spinner beside the turn state
+progress = true         # the phased star beside the turn state
 shimmer = true          # the running-tool marker
 title = true            # the terminal window title
 ```

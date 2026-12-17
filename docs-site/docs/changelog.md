@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: f555e318ebbb936846118fee7fe544c07cdf6c67b001b4a2f4998c83f83913f5
+  source-sha256: 63dfd48a7a145da3f99fc86ed1ca919744b9b7f1ee65184d2f3934df4cd26902
 -->
 # Changelog
 
@@ -30,7 +30,8 @@ The product is a single Rust binary, distributed as one archive per platform.
   while tool and stream events replace it with the concrete action
   (`Reading app.rs`, `Running tests`, `Writing response`, `Retrying request`).
   Reduced motion and the `progress` effect hold a static star; phrases never
-  echo tool arguments.
+  echo tool arguments. The `[status_line]` JSON also carries `effort` when a
+  level is set.
 - Goal checks report evidence. `/goal` and `/duo` goals now accept only a
   strict final `unmet:` report for the current revision: a bare marker,
   unknown or duplicate criterion ids, quoted earlier markers and stale replies

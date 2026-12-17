@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 96851d319df67fc561441d9d6800337a096a63b3695bb30a404b0ed4a52caf9f
+  source-sha256: c63262e29f65e169cf1ea03233b092997563311e3a78dfa360407dfd9d39ec1e
 -->
 # Niki Agent -- Keymap
 
@@ -423,7 +423,7 @@ and the process ends when the app closes.
 the same palettes. `[ui].theme` sets the startup palette.
 
 `NIKI_ASCII=1` draws the app with ASCII characters only.
-`NIKI_REDUCED_MOTION=1` stops the spinner without changing the layout.
+`NIKI_REDUCED_MOTION=1` holds the phased star still without changing the layout.
 
 Colour follows the terminal. `COLORTERM=truecolor` and terminals known to show
 24-bit colour get the palette as written; any other terminal gets the nearest

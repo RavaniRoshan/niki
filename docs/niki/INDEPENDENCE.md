@@ -69,7 +69,7 @@ and so on) so an existing shell profile works unchanged.
 | --- | --- |
 | `NIKI_HOME` | Moves the configuration, skills, hooks and session store. |
 | `NIKI_ASCII` | Draws the full-screen app with ASCII characters only. |
-| `NIKI_REDUCED_MOTION` | Stops the spinner. |
+| `NIKI_REDUCED_MOTION` | Holds the phased star still. |
 | `NIKI_EXIT_TRANSCRIPT` | `0` stops the app from printing the conversation into the terminal's scrollback when it closes. |
 | `NIKI_COLOR` | `truecolor`, `256` or `none`: the colour depth, instead of the guess from the terminal. `NO_COLOR` turns colour off too. |
 | `NIKI_MCP_STARTUP_TIMEOUT_SECS` | Startup budget for each MCP server, in seconds. |

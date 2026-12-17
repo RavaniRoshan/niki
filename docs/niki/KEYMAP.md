@@ -418,7 +418,7 @@ and the process ends when the app closes.
 the same palettes. `[ui].theme` sets the startup palette.
 
 `NIKI_ASCII=1` draws the app with ASCII characters only.
-`NIKI_REDUCED_MOTION=1` stops the spinner without changing the layout.
+`NIKI_REDUCED_MOTION=1` holds the phased star still without changing the layout.
 
 Colour follows the terminal. `COLORTERM=truecolor` and terminals known to show
 24-bit colour get the palette as written; any other terminal gets the nearest
