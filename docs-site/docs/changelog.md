@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1c6a8d84244bc704dc8bdbb76657b456b08159972c2b57409c1129a7735fbdb3
+  source-sha256: 164fe38985afb291872c7a8829f2f66d178e9f52d9c1d42692e96782ad5f5ae8
 -->
 # Changelog
 
@@ -133,6 +133,15 @@ The product is a single Rust binary, distributed as one archive per platform.
   `blocked_actions` entry naming the reason, and the TUI approval prompt says
   why Auto asked. A `!` line runs on the host outside the sandbox, so only
   trust opens the gate for it.
+- `credentials.toml` is now replaced atomically by a freshly created owner-only
+  file: mode `0600` on Unix (including when a pre-existing file was
+  group- or world-readable) and an owner-only ACL for the current user on
+  Windows. A symbolic link or reparse point in its place is refused on load and
+  write, concurrent `/connect` saves serialize on a lock file so no provider
+  key is lost, and stale temporary files are cleaned up. A key stored by
+  `/connect` during a session is registered for redaction immediately. The
+  `git` and browser-probe children that previously inherited the full
+  environment now strip credential-shaped variables like every other child.
 
 ## [2.11.0-beta.1] - 2026-12-16
 

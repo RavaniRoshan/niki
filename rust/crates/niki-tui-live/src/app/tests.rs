@@ -5013,6 +5013,33 @@ fn a_failed_turn_and_review_redact_a_registered_provider_secret() {
 }
 
 #[test]
+fn a_key_connected_mid_session_is_redacted_from_later_messages() {
+    const MARKER: &str = "public-dummy-marker-connect-7c41";
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("config.toml");
+    let mut app = config_app(&path);
+    let request = ConnectRequest {
+        name: "groq".to_owned(),
+        base_url: Some("http://127.0.0.1:9".to_owned()),
+        protocol: Protocol::OpenAi,
+        key: Some(MARKER.to_owned()),
+        keyless: false,
+        model: "m".to_owned(),
+    };
+    let command = app.apply_connect(request);
+    assert!(
+        matches!(command, Some(Command::SelectModel(_))),
+        "{command:?}"
+    );
+    let stored =
+        std::fs::read_to_string(directory.path().join("credentials.toml")).expect("stored");
+    assert!(stored.contains(MARKER), "{stored}");
+    let cleaned = niki_exec::redact_secrets(&format!("provider failed with key {MARKER}"));
+    assert!(!cleaned.contains(MARKER), "{cleaned}");
+    assert!(cleaned.contains("[redacted]"), "{cleaned}");
+}
+
+#[test]
 fn unknown_delivery_is_noticed_and_journaled_with_the_effect_count() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut app = app();

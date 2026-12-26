@@ -82,7 +82,9 @@ fn git_summary(root: &Path) -> String {
 
 /// Run one read-only git command in `root`, returning stdout on success.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    niki_exec::filter_host_env(&mut command);
+    let output = command
         .arg("-C")
         .arg(root)
         .args(["--no-optional-locks", "-c", "core.quotepath=off"])

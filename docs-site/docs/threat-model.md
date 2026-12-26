@@ -1,7 +1,7 @@
 <!--
   Mirrored from THREAT_MODEL.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1124d2cd3770e4b2bf3fedb75ca1f34a8825a13bd59510888e9259279d67d7f7
+  source-sha256: 7cf40025e214d208787dcd3636cb6e75f61e3211d710645f73c854de7a82554b
 -->
 # Threat model
 
@@ -83,7 +83,7 @@ Assumptions:
 | Restricted profile | A command escapes the workspace or reach the network. | On Linux, `bwrap` gives the `shell` tool a private mount namespace (workspace writable, rest read-only), private `/tmp` and `HOME`, no network interfaces and a cleared environment that drops credential variables and hides credential files. A missing `bwrap` refuses the call. The profile covers the `shell` tool only: hooks, MCP servers, file tools and `!` lines stay on the host. macOS and Windows have no restricted profile. | `rust/crates/niki-exec`, `rust/crates/niki-tools` |
 | Duo planner | A second agent widens its role. | The planner registry contains only `read_file`, `list_dir`, `grep` and `glob`; every other tool is refused by name at dispatch, and its mode cannot be widened by model output or session state. Duo is experimental and opt-in. | `rust/crates/niki-agent/src/planner.rs`, `rust/crates/niki-agent/src/turn.rs` |
 | Web fetch | SSRF to loopback, private networks or cloud metadata. | `web_fetch` accepts public addresses only; loopback, private, link-local and unique-local addresses are refused whether in the URL, a redirect or a DNS answer. Output is bounded. | `rust/crates/niki-tools/src/tools/web.rs` |
-| Credentials | Keys leak into child processes, logs, diagnostics or files. | Provider keys are read from the environment or `credentials.toml`; keys are never written into `config.toml`. Every spawned process — shell, hooks, `!`, status line, editor, MCP, preview — has credential-shaped variables stripped unless `[execution].env_keep` names one. Diagnostics print variable names, never values. `credentials.toml` is owner-only on Unix; this build inherits directory ACLs on Windows and does not yet set an explicit owner-only ACL there. | `rust/crates/niki-config/src/credentials.rs`, `rust/crates/niki-exec` |
+| Credentials | Keys leak into child processes, logs, diagnostics or files. | Provider keys are read from the environment or `credentials.toml`; keys are never written into `config.toml`. Every spawned process — shell, hooks, `!`, status line, editor, MCP, preview, git and browser probes — has credential-shaped variables stripped unless `[execution].env_keep` names one. Diagnostics print variable names, never values. `credentials.toml` is replaced atomically by a freshly created owner-only file (`0600` on Unix, an owner-only ACL for the current user set on the new file on Windows), so a pre-existing permissive file is tightened by the next write; a symbolic link or reparse point in its place is refused, and concurrent writers serialize on a lock file beside it. A key stored by `/connect` mid-session is registered for redaction like one read at start-up. | `rust/crates/niki-config/src/credentials.rs`, `rust/crates/niki-exec` |
 | Session data | Transcripts leak locally. | Sessions live in SQLite under `~/.niki` (or `NIKI_HOME`), protected by ordinary user file permissions; they are not encrypted. Treat the directory like a shell history or transcript. | `rust/crates/niki-session` |
 | Prompt injection | Untrusted text makes the model grant itself actions or expose secrets. | Gated actions always meet the policy gate and show exact commands or paths; untrusted content cannot widen the mode, the allow-list or the path boundary. Invisible characters pasted into the composer are stripped before sending. Injection that only causes actions your policy already permits is outside the gate, as stated in `SECURITY.md`. | `rust/crates/niki-policy`, `rust/crates/niki-tui`, `SECURITY.md` |
 | Hooks | Hook scripts run arbitrary shell code. | Hooks are shell code and run as you. Project hooks require workspace trust; user-level hooks are user-installed. Hook output is data returned to the model, not an authority grant. | `rust/crates/niki-hooks`, `rust/crates/niki-config/src/trust.rs` |
@@ -120,8 +120,6 @@ private advisory channel.
   mutating tool runs without an approval prompt.
 - `--read-only` refuses built-in file writes only; it does not restrict shell
   commands or MCP tools.
-- On Windows, `credentials.toml` inherits its directory's ACL instead of an
-  explicit owner-only ACL in this build.
 - Session history is stored unencrypted under `~/.niki`.
 - `v2.9.0` was published before build-provenance attestations were added.
 

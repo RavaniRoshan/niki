@@ -2671,7 +2671,9 @@ fn workspace_root(options: &Options) -> Result<PathBuf> {
 /// and a directory that is not a repository all leave the state line without a
 /// branch rather than delaying the first frame.
 fn git_branch(root: &Path) -> Option<String> {
-    let output = std::process::Command::new("git")
+    let mut command = std::process::Command::new("git");
+    niki_exec::filter_host_env(&mut command);
+    let output = command
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])

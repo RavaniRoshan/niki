@@ -414,7 +414,9 @@ impl SavedView {
 /// Niki was closed. A non-repository, or a host without `git`, yields `None`
 /// and the resume line stays silent rather than guessing.
 pub(crate) fn tree_stamp(root: &str) -> Option<String> {
-    let head = std::process::Command::new("git")
+    let mut head_command = std::process::Command::new("git");
+    niki_exec::filter_host_env(&mut head_command);
+    let head = head_command
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "HEAD"])
@@ -423,7 +425,9 @@ pub(crate) fn tree_stamp(root: &str) -> Option<String> {
     if !head.status.success() {
         return None;
     }
-    let status = std::process::Command::new("git")
+    let mut status_command = std::process::Command::new("git");
+    niki_exec::filter_host_env(&mut status_command);
+    let status = status_command
         .arg("-C")
         .arg(root)
         .args(["status", "--porcelain", "-z"])
