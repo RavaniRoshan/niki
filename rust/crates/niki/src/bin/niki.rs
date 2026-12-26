@@ -94,12 +94,13 @@ OPTIONS:
     --effort <LEVEL>      low, medium, high or default (overrides
                           [models].effort; providers that support it reason
                           longer at higher levels)
-    --allow <SPEC>        Comma-separated shell allow-list, e.g. \"git*,cargo*\"
+    --allow <SPEC>        Comma-separated shell allow-list of exact commands, e.g.
+                          \"cargo test --workspace --locked\"
     --read-only           Refuse the file tools' writes in every mode; shell
                           still follows --mode and --allow
     --sandbox <PROFILE>   Where shell commands run: host (default) or restricted
-                          (Linux bubblewrap: workspace writable, no network);
-                          overrides [execution].profile in config
+                          (Linux bubblewrap, shell tool only: workspace
+                          writable, no network); overrides [execution].profile
     --max-steps <N>       Model turns allowed (default: 40)
     --image <PATH>        Attach an image to the -n prompt; repeat for more
     --system <TEXT>       Override the system prompt

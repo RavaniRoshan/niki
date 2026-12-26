@@ -56,11 +56,13 @@ option refuses a value looser than the configured or project cap.
 
 ## Read-only sessions
 
-`--read-only` refuses the writes the file tools would make, in every mode
-including YOLO (`read_only = true` in `.niki/permissions.toml` does the same
-for the workspace, and ACP's `readOnly` narrows one session). A refused write
-comes back to the model as a tool result that names the switch, so it can say
-what it would change instead of changing it.
+`--read-only` narrows the built-in file tools; it is not a sandbox and does not
+restrict shell commands or MCP tools. It refuses the writes the file tools
+would make, in every mode including YOLO (`read_only = true` in
+`.niki/permissions.toml` does the same for the workspace, and ACP's `readOnly`
+narrows one session). A refused write comes back to the model as a tool result
+that names the switch, so it can say what it would change instead of changing
+it.
 
 Reads are unaffected. A shell command still follows `--mode` and `--allow`,
 because a command is approved as a command line rather than as a write; pair
@@ -73,7 +75,7 @@ the whole session.
 
 ```bash
 niki --read-only -n "explain how the turn loop works"
-niki --read-only --mode manual --allow 'git*' -n "review the diff"
+niki --read-only --mode manual --allow 'git diff --stat' -n "review the diff"
 ```
 
 ## How a shell command is decided
@@ -108,15 +110,17 @@ so it can adapt to a refusal.
 
 `--allow` takes a comma- or newline-separated list:
 
-- An entry ending in `*` matches any command that starts with the text before
-  the star. `git*` matches `git status` and `git`.
+- An entry ending in `*` is a prefix match at a word boundary: it matches any
+  command that starts with the text before the star. Prefix entries are broad —
+  they approve every subcommand of the program — so prefer exact entries for
+  the commands you reviewed.
 - Any other entry matches the whole command exactly. `ls` matches `ls` but not
   `ls -la`.
 - The entry `all` (any case) disables the check. An empty list permits nothing.
 
 ```bash
-niki --allow 'git*,cargo test*'      # prefixes
-niki -n "run the tests" --allow 'cargo*'
+niki --allow 'git diff --stat,cargo test --workspace --locked'   # exact commands
+niki -n "run the tests" --allow 'cargo test --workspace --locked'
 ```
 
 `s` on an approval prompt is the session-scoped answer. It never rewrites
@@ -210,6 +214,11 @@ requirement comes from the server's tool annotation:
 
 An MCP server runs as you and may reach the network and filesystem. The approval
 covers the call, not the server's behaviour after it.
+
+`readOnlyHint` is the server's own claim and is trusted without verification: a
+malicious or mistaken server can bypass the approval prompt by declaring a
+mutating tool read-only. Add only MCP servers you trust, and do not treat the
+hint as a security boundary.
 
 ## Hooks can block
 

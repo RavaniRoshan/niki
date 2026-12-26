@@ -328,6 +328,7 @@ what is shipped and what is next. Every release is written up on the
 | [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md) | How the agent, the UI, and the tools fit together. |
 | [`docs/niki/INDEPENDENCE.md`](docs/niki/INDEPENDENCE.md) | Package, state, and environment guarantees. |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability, and what is in scope. |
+| [`THREAT_MODEL.md`](THREAT_MODEL.md) | Assets, attacker model, boundaries, and the mitigation map. |
 
 ## Development
 
@@ -351,8 +352,10 @@ commit conventions. Release steps are in [`.github/RELEASING.md`](.github/RELEAS
 ## Security
 
 Niki runs commands and edits files with your permissions. Report
-vulnerabilities privately — see [`SECURITY.md`](SECURITY.md). Release archives
-are covered by `SHA256SUMS`, and both installers verify it before installing.
+vulnerabilities privately — see [`SECURITY.md`](SECURITY.md). The assets,
+attacker model, and mitigation map are in [`THREAT_MODEL.md`](THREAT_MODEL.md).
+Release archives are covered by `SHA256SUMS`, and both installers verify it
+before installing.
 `SHA256SUMS` proves the archive bytes match the release; it is not independent
 publisher proof. Releases built by the current release workflow also carry a
 GitHub artifact attestation (`gh attestation verify <archive> -R

@@ -71,7 +71,7 @@ The turn options:
 | `--root <PATH>` | Workspace root. Defaults to the current directory. |
 | `--mode <MODE>` | `manual`, `auto`, or `yolo`. Default `auto` (guarded). |
 | `--effort <LEVEL>` | `low`, `medium`, `high` or `default`. Overrides `[models].effort` for this run. |
-| `--allow <SPEC>` | Comma-separated shell allow-list, e.g. `"git*,cargo*"`. |
+| `--allow <SPEC>` | Comma-separated shell allow-list, e.g. `"cargo test --workspace --locked"`. |
 | `--read-only` | Refuse the file tools' writes in every mode. Shell still follows `--mode` and `--allow`. |
 | `--max-steps <N>` | Model turns allowed. Default 40. |
 | `--system <TEXT>` | Replace the system prompt. |
