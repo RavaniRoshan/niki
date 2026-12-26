@@ -141,6 +141,9 @@ node --test \
   .github/scripts/tests/labeling/*.test.mjs \
   .github/scripts/tests/workflows/*.test.js
 
+# Installers (Linux/macOS bash here; Windows PowerShell 5.1 and 7 in CI)
+bash install/tests/install-sh.test.sh
+
 # Documentation site
 cd docs-site
 npm run sync && npm run check:brand && npm run build
@@ -168,7 +171,9 @@ aggregate **✅ CI Success**. A required `platforms` job runs clippy, the tests
 and the declared-minimum-toolchain check on macOS and Windows, and joins the
 aggregate.
 `site.yml` and `docs-site.yml` typecheck, brand-check, and build each site.
-`helper-tests.yml` tests `.github/scripts`. PR hygiene jobs enforce the branch
+`helper-tests.yml` tests `.github/scripts` and runs `install/tests/install-sh.test.sh`
+on Linux plus `install/tests/install-ps1.test.ps1` on Windows under Windows
+PowerShell 5.1 and PowerShell 7. PR hygiene jobs enforce the branch
 name (`<user>/<scope>/<short-description>`), the Conventional Commit title and
 scope (`ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, `site`), the
 issue link, Markdown links, and no banned trailers. `niki-release.yml` runs on a

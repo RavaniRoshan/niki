@@ -30,10 +30,13 @@ bash install/install.sh
 | --- | --- |
 | `NIKI_PREFIX` | Install destination (default `~/.local/niki`). The binary lands in `$NIKI_PREFIX/bin`. |
 | `NIKI_VERSION` | Release to install, without the leading `v` (default: the newest release). |
-| `NIKI_ARCHIVE` | Install from this local archive instead of downloading. |
+| `NIKI_ARCHIVE` | Install from this local archive instead of downloading. Needs `SHA256SUMS` beside it unless `NIKI_ALLOW_UNVERIFIED_LOCAL=1`. |
 | `NIKI_SHELL=1` | Append the bin directory to `~/.bashrc` and `~/.zshrc`. Without it the script only prints the `PATH` line. |
+| `NIKI_ALLOW_UNVERIFIED_LOCAL=1` | Explicit opt-in to install a local archive or an extracted sibling `niki` binary that has no `SHA256SUMS` beside it. |
 
-`install.ps1` takes `-Prefix` and reads the same version variable.
+`install.ps1` takes `-Prefix`, `-Version`, `-Archive` and `-AllowUnverifiedLocal`
+(the switch is the same opt-in as `NIKI_ALLOW_UNVERIFIED_LOCAL=1`), and reads
+`NIKI_VERSION` and `NIKI_PREFIX` when the parameters are omitted.
 
 ## What a release contains
 
@@ -46,7 +49,29 @@ bash install/install.sh
 
 Every archive unpacks to a directory holding `niki`, `README.md`, `LICENSE`,
 `NOTICE` and both installers. `SHA256SUMS` covers all four archives; the
-installer refuses an archive whose checksum does not match.
+installer refuses an archive whose checksum does not match, its name is
+malformed, or the archive contains an absolute path, a `..` path, a link or a
+special file.
+
+## What the installer verifies
+
+- **Downloaded archive:** verified against the `SHA256SUMS` asset from the same
+  release before anything is unpacked.
+- **Local archive (`NIKI_ARCHIVE`/`-Archive`) or archive found beside the
+  script:** verified against the `SHA256SUMS` file in the same directory when
+  one is present. Without one it refuses, unless
+  `NIKI_ALLOW_UNVERIFIED_LOCAL=1` (or `-AllowUnverifiedLocal`) explicitly opts
+  into an unverified local file; that prints a warning.
+- **Extracted archive (`install.sh`/`install.ps1` beside `niki`):** the binary
+  is used directly after the same sidecar check, so an extracted release needs
+  `SHA256SUMS` beside the binary or the opt-in. When you downloaded and
+  verified the archive itself, keep the release `SHA256SUMS` beside the
+  extracted binary or pass the opt-in knowingly.
+- **Before replacement:** the candidate must run `--version` and report the
+  version named by the archive/requested version. It is staged beside the
+  destination, then installed with one rename; a failure or interruption
+  leaves the previous executable in place. Temporary download and extraction
+  directories are removed on every exit path.
 
 ## Proving the installed binary runs a turn
 
