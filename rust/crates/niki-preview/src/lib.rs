@@ -1083,7 +1083,9 @@ fn now_ms() -> u128 {
 }
 
 fn version_of(path: &Path) -> Option<String> {
-    let output = Command::new(path)
+    let mut command = Command::new(path);
+    niki_exec::filter_host_env(&mut command);
+    let output = command
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())

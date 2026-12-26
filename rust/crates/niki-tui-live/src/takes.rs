@@ -537,7 +537,9 @@ fn snapshot(repo: &Path, commit: bool) -> Result<(String, String), String> {
 
 /// Apply a patch to the working tree, not the index.
 fn apply(repo: &Path, patch: &str) -> Result<(), String> {
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    niki_exec::filter_host_env(&mut command);
+    let mut child = command
         .arg("-C")
         .arg(repo)
         .args(["apply", "--binary", "--whitespace=nowarn", "-"])
@@ -570,6 +572,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
     let mut command = Command::new("git");
+    niki_exec::filter_host_env(&mut command);
     command
         .arg("-C")
         .arg(dir)

@@ -1728,6 +1728,63 @@ fn shell_env_turn() -> String {
     ])
 }
 
+/// The `git` child started for the environment summary is stripped of
+/// credential-shaped variables like every other child.
+#[cfg(unix)]
+#[test]
+fn the_environment_git_child_gets_a_filtered_environment() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let fake = tempfile::tempdir().expect("fake bin");
+    let dump = fake.path().join("env.txt");
+    let script = fake.path().join("git");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nenv > '{}'\nprintf 'main\\n'\n", dump.display()),
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let (base_url, _seen) = serve(vec![answer_turn()]);
+    let config = home.path().join("config.toml");
+    write_config(&config, &base_url);
+    let path = format!(
+        "{}:{}",
+        fake.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args(["-n", "hello", "--quiet", "--mode", "manual"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("PATH", &path)
+        .env("NIKI_TEST_KEY", "env-canary-value")
+        .env("SOME_OTHER_TOKEN", "token-canary-value")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let dumped = std::fs::read_to_string(&dump).expect("the fake git ran");
+    assert!(dumped.contains("PATH="), "{dumped}");
+    assert!(
+        !dumped.contains("env-canary-value"),
+        "a configured credential reached the git child: {dumped}"
+    );
+    assert!(
+        !dumped.contains("token-canary-value"),
+        "a credential-shaped variable reached the git child: {dumped}"
+    );
+}
+
 /// A shell child sees no provider key and no credential-shaped variable,
 /// unless `[execution].env_keep` names the variable on purpose.
 #[test]

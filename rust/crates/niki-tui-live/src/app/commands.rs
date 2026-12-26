@@ -557,6 +557,9 @@ impl App {
                     .push_error(format!("could not store the key: {error}"));
                 return None;
             }
+            // A key stored mid-session is as sensitive as one read at start-up:
+            // register it so later provider errors, notices and exports redact it.
+            niki_exec::set_credential_secret_values(std::slice::from_ref(key));
         }
 
         let mut text = std::fs::read_to_string(path).unwrap_or_default();

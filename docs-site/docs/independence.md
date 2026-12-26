@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/INDEPENDENCE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 24282d07e2484c86fb5490fb5c3c2266ded7e1b9ad8d73488244574ee5ec7667
+  source-sha256: 3820fea3dd77bf27f05b0aae68ae32148f775961f0093defe08846722100f337
 -->
 # Independent by design
 
@@ -47,7 +47,7 @@ Everything Niki writes lives under `NIKI_HOME` when set, otherwise `~/.niki`:
 ```
 ~/.niki/
   config.toml              # providers, default model, theme, MCP servers
-  credentials.toml         # keys /connect stored, owner-only permissions
+  credentials.toml         # keys /connect stored, written atomically, owner-only
   trusted_workspaces.toml  # workspaces you granted
   hooks.json               # user lifecycle hooks
   skills/                  # user skills
@@ -59,7 +59,12 @@ test harness possible. The binary reads `config.toml`; the only files it writes
 into the tree are the `[ui]` block `/settings` saves, `credentials.toml` when
 `/connect` stores a key, and `trusted_workspaces.toml` when a workspace is
 trusted. Provider keys are otherwise read from the environment variable named by
-`api_key_env`, and a key is never written into `config.toml`.
+`api_key_env`, and a key is never written into `config.toml`. `credentials.toml`
+is replaced atomically by a freshly created owner-only file — mode `0600` on
+Unix, an ACL for the current user alone on Windows — so a pre-existing
+permissive file is tightened by the next write; a symbolic link or reparse point
+in its place is refused, and concurrent saves serialize on a lock file beside
+it.
 
 A project can carry its own `.niki/` directory for skills and hooks, so a
 repository can ship its Niki setup with it.

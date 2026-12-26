@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/PROVIDERS.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 6aedddeb9ed7f43d1874d734bd18a2fea4410647df0d4a135f180c23cb27f032
+  source-sha256: 863faebee9f45dfb7435bfffdd937f6fa7874b3934db5ef864689baa1eace8c8
 -->
 # Providers
 
@@ -38,7 +38,7 @@ surface of the Gemini API, so it needs no separate client.
 
 An environment variable is the only place a key is read from, unless one was
 stored with `/connect`. That flow writes the key to `credentials.toml` beside
-`config.toml`, owner-readable only, and a stored key outranks the variable.
+`config.toml`, written atomically with owner-only permissions, and a stored key outranks the variable.
 Export it in the shell that starts `niki`, or store it once in the app:
 
 ```bash

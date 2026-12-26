@@ -33,7 +33,7 @@ surface of the Gemini API, so it needs no separate client.
 
 An environment variable is the only place a key is read from, unless one was
 stored with `/connect`. That flow writes the key to `credentials.toml` beside
-`config.toml`, owner-readable only, and a stored key outranks the variable.
+`config.toml`, written atomically with owner-only permissions, and a stored key outranks the variable.
 Export it in the shell that starts `niki`, or store it once in the app:
 
 ```bash

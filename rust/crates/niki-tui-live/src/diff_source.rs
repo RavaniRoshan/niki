@@ -343,7 +343,9 @@ pub fn collect_path(
 
 /// Run git with the path bound as an argument, never through a shell.
 fn git(program: &str, root: &Path, arguments: &[&str]) -> Result<std::process::Output, DiffError> {
-    Command::new(program)
+    let mut command = Command::new(program);
+    niki_exec::filter_host_env(&mut command);
+    command
         .arg("-C")
         .arg(root)
         .args(arguments)
