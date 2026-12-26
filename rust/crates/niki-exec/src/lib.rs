@@ -517,6 +517,77 @@ fn bwrap_path() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Put `command` at the head of its own process group on Unix.
+///
+/// A stop or a timeout then ends the command and everything it started, rather
+/// than leaving grandchildren behind. Windows has no equivalent here; a tree
+/// stop walks the parent relation with `taskkill /T`.
+pub fn own_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = command;
+    }
+}
+
+/// Kill a process and the children it started.
+///
+/// On Unix the process is expected to head its own group (see
+/// [`own_process_group`]). On Windows the tree is walked by parent id.
+pub fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: `kill` takes a signal number and an id; a negative id names a
+        // process group. Failure (the group already gone) is ignored.
+        unsafe {
+            let _ = libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Kills the process group of `pid` when dropped, unless disarmed.
+///
+/// A future that is dropped on a timeout or a cancel never reaches the code
+/// that would stop its child, so ownership has to travel with a guard.
+#[derive(Debug)]
+pub struct KillTree {
+    pid: u32,
+    armed: bool,
+}
+
+impl KillTree {
+    /// A guard that will kill `pid`'s group on drop.
+    #[must_use]
+    pub fn new(pid: u32) -> Self {
+        Self { pid, armed: true }
+    }
+
+    /// Keep the group alive: the process finished cleanly.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        if self.armed {
+            kill_tree(self.pid);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -809,76 +880,5 @@ mod tests {
         assert!(!joined.contains("key-value"), "{joined}");
         assert!(!joined.contains("token-value"), "{joined}");
         assert!(joined.contains("--setenv PATH /usr/bin"), "{joined}");
-    }
-}
-
-/// Put `command` at the head of its own process group on Unix.
-///
-/// A stop or a timeout then ends the command and everything it started, rather
-/// than leaving grandchildren behind. Windows has no equivalent here; a tree
-/// stop walks the parent relation with `taskkill /T`.
-pub fn own_process_group(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = command;
-    }
-}
-
-/// Kill a process and the children it started.
-///
-/// On Unix the process is expected to head its own group (see
-/// [`own_process_group`]). On Windows the tree is walked by parent id.
-pub fn kill_tree(pid: u32) {
-    #[cfg(unix)]
-    {
-        // SAFETY: `kill` takes a signal number and an id; a negative id names a
-        // process group. Failure (the group already gone) is ignored.
-        unsafe {
-            let _ = libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-}
-
-/// Kills the process group of `pid` when dropped, unless disarmed.
-///
-/// A future that is dropped on a timeout or a cancel never reaches the code
-/// that would stop its child, so ownership has to travel with a guard.
-#[derive(Debug)]
-pub struct KillTree {
-    pid: u32,
-    armed: bool,
-}
-
-impl KillTree {
-    /// A guard that will kill `pid`'s group on drop.
-    #[must_use]
-    pub fn new(pid: u32) -> Self {
-        Self { pid, armed: true }
-    }
-
-    /// Keep the group alive: the process finished cleanly.
-    pub fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for KillTree {
-    fn drop(&mut self) {
-        if self.armed {
-            kill_tree(self.pid);
-        }
     }
 }
