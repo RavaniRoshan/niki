@@ -98,7 +98,16 @@ the approval policy below.
   and toolchain variables, so API keys and tokens do not reach it. Credential
   files under your home directory (`.ssh`, `.gnupg`, `.aws`, `.netrc`,
   `.git-credentials`, the `gh` and Niki configuration and others) are hidden.
-  When bubblewrap is missing the command is refused, never run on the host.
+  When bubblewrap is missing, or on any other operating system, the command is
+  refused with a message naming the missing capability, never run on the host.
+  A dedicated Linux CI job installs bubblewrap, lifts the user-namespace
+  restriction for that job, proves the capability before any test runs, and
+  runs the containment test with `NIKI_REQUIRE_SANDBOX=1` so it fails rather
+  than skips: the test checks that an outside write and a host loopback
+  listener are unreachable, that secret environment variables and fake-home
+  credential files are hidden, and that a spawned descendant does not outlive
+  the sandbox. The same job runs the preview browser tests with Chromium's own
+  sandbox enabled.
 - **`web_fetch` reaches public addresses only.** Loopback, private,
   link-local (including cloud metadata) and unique-local addresses are refused,
   whether named in the URL, reached through a redirect, or returned by DNS.

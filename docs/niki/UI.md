@@ -439,7 +439,9 @@ exits with "No usable sandbox", and that message is reported verbatim instead of
 a bare protocol error. `NIKI_PREVIEW_NO_SANDBOX=1` starts it with
 `--no-sandbox`; the temporary profile and process-group cleanup still apply, but
 the browser's process sandbox does not. Use that only where the trade-off is
-acceptable, such as CI or a disposable container.
+acceptable, such as CI or a disposable container. The repository runs the
+preview tests once with the sandbox enabled in its dedicated Linux sandbox job
+and once with the opt-out in ordinary CI.
 
 Nothing from the page enters the draft on its own. The notice row reports the
 counts and the capture id; `/preview attach` is the explicit second action that

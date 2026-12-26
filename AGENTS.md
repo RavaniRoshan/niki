@@ -122,7 +122,9 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 
 `Niki Release` passes the full tag-time gate first: `verify` runs the Linux
 Rust gate (fmt, clippy at deny-warnings, the workspace test suite with
-`--no-fail-fast`, the declared MSRV check), the helper and Linux installer
+`--no-fail-fast`, the declared MSRV check and `NIKI_REQUIRE_SANDBOX=1` so the
+restricted-profile containment test cannot skip), the preview browser tests
+with Chromium's own sandbox enabled, the helper and Linux installer
 tests and the tag/version/commit agreement check; `deny` runs `cargo deny`
 over advisories, bans, licences and sources with no `continue-on-error` (an
 unreachable advisory database makes `cargo deny` exit non-zero);
@@ -155,6 +157,8 @@ cargo fmt --all -- --check
 cargo clippy -j 2 --workspace --all-targets --locked -- -D warnings
 cargo test -j 2 --workspace --locked --no-fail-fast
 cargo deny --config deny.toml check     # when cargo-deny is installed
+# Restricted-profile containment proof: fails instead of skipping without bwrap
+NIKI_REQUIRE_SANDBOX=1 cargo test -j 2 -p niki-exec --locked
 
 # Helper scripts (no npm install needed)
 node --test \
@@ -198,6 +202,8 @@ checks are:
   `🧪 installer tests (windows, pwsh)`
 - `validate format`, `validate PR has no banned trailers`,
   `validate title scope covers package dirs`
+- `🔒 restricted sandbox (linux)` (part of the ✅ CI Success aggregate and
+  also listed on its own)
 
 `v*` tags are protected from deletion and non-fast-forward moves; publishing a
 release is a maintainer decision made by pushing the tag (or dispatching
@@ -207,8 +213,14 @@ the hosted candidate before promotion.
 `ci.yml` runs the Rust gate and `cargo deny` (licences, bans and sources
 block; RustSec advisories are reported without blocking a PR) and exposes the
 aggregate **✅ CI Success**. A required `platforms` job runs clippy, the tests
-and the declared-minimum-toolchain check on macOS and Windows, and joins the
-aggregate.
+and the declared-minimum-toolchain check on macOS and Windows. A dedicated
+Linux `sandbox` job (`🔒 restricted sandbox (linux)`) installs bubblewrap,
+lifts the unprivileged user-namespace restriction for that job only, checks
+the capability before any test runs, runs the `niki-exec` containment test
+with `NIKI_REQUIRE_SANDBOX=1` so a missing sandbox fails instead of skipping,
+and runs the `niki-preview` tests with Chromium's own sandbox enabled (ordinary
+CI keeps `NIKI_PREVIEW_NO_SANDBOX=1` as the documented test-only workaround).
+Both join the aggregate.
 `site.yml` and `docs-site.yml` typecheck, brand-check, and build each site.
 `helper-tests.yml` tests `.github/scripts` and runs `install/tests/install-sh.test.sh`
 on Linux plus `install/tests/install-ps1.test.ps1` on Windows under Windows

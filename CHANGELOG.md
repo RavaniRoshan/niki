@@ -117,6 +117,17 @@ The product is a single Rust binary, distributed as one archive per platform.
   recipient switching, goal evidence, and the opt-in live planner worker and
   bounded decision router.
 
+- The restricted profile now fails closed everywhere: a missing `bwrap`, and
+  any non-Linux host, refuses the command with a message naming the missing
+  capability instead of building a host command. The containment test checks
+  real confinement under bubblewrap (outside write, host loopback listener,
+  secret environment variables, fake-home credential files, spawned
+  descendant) and fails rather than skips when `NIKI_REQUIRE_SANDBOX=1` is set.
+  A dedicated Linux CI job installs bubblewrap, verifies the capability before
+  any test runs, and runs that test with the requirement set plus the preview
+  browser tests with Chromium's own sandbox; the release verify gate does the
+  same.
+
 ### Security
 
 - Guarded Auto no longer runs classified local `cargo` checks unattended from

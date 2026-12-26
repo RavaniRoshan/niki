@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: b053ea1c02bf0576414adacfc1597b8f88fc8e09e50af8d45b15c65a00a91f62
+  source-sha256: 8ec2a14e9ec72202ad14bb07b792af3ba5defeb793c0e5175228cf4abb08d797
 -->
 # Niki Agent — the interface
 
@@ -444,7 +444,9 @@ exits with "No usable sandbox", and that message is reported verbatim instead of
 a bare protocol error. `NIKI_PREVIEW_NO_SANDBOX=1` starts it with
 `--no-sandbox`; the temporary profile and process-group cleanup still apply, but
 the browser's process sandbox does not. Use that only where the trade-off is
-acceptable, such as CI or a disposable container.
+acceptable, such as CI or a disposable container. The repository runs the
+preview tests once with the sandbox enabled in its dedicated Linux sandbox job
+and once with the opt-out in ordinary CI.
 
 Nothing from the page enters the draft on its own. The notice row reports the
 counts and the capture id; `/preview attach` is the explicit second action that
