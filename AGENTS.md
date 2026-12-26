@@ -116,11 +116,29 @@ Then merge, tag the merge commit, and push the tag:
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-`Niki Release` builds Linux x86_64, macOS arm64, macOS x86_64, and Windows
-x86_64, packages one archive per platform plus `SHA256SUMS`, runs the installer
-and one headless turn from the installed binary where the runner allows it, and
-publishes the GitHub Release. Verify with `gh release view vX.Y.Z` (four archives
-and `SHA256SUMS`) before announcing anything.
+`Niki Release` passes the full tag-time gate first: `verify` runs the Linux
+Rust gate (fmt, clippy at deny-warnings, the workspace test suite with
+`--no-fail-fast`, the declared MSRV check), the helper and Linux installer
+tests and the tag/version/commit agreement check; `deny` runs `cargo deny`
+over advisories, bans, licences and sources with no `continue-on-error` (an
+unreachable advisory database makes `cargo deny` exit non-zero);
+`docs-site` and `site` build and brand-check both sites; `platform-gates` runs
+the same Rust gate plus the Windows installer tests on native macOS (arm64 and
+x86_64) and Windows. The `build` matrix then builds one archive per platform,
+installs it through the bundled installer with a verified checksum sidecar,
+asserts the exact `--version`, and runs one headless `niki-smoke` turn against a
+loopback provider. `stage` writes `SHA256SUMS`, signs a build-provenance
+attestation for every archive and the checksum file, and creates a **draft**
+GitHub Release pinned to `github.sha`. `verify-candidate` downloads the hosted
+draft assets on every platform, verifies the four-archive checksum set and the
+attestation against the pinned repository, workflow, source digest and ref,
+installs from the verified archive, and checks version and bytes. Only then
+does `release` promote the draft (`--draft=false`), re-checking assets,
+prerelease state and the tag commit. Finally `post-publish` runs the literal
+README install command on every platform and verifies the public archive
+checksum, attestation and installed binary hash. Every `uses:` across the
+workflow tree is pinned to a full commit SHA and the repository requires SHA
+pinning.
 
 ## Gates
 
@@ -130,9 +148,9 @@ Run the gate for the area you touched. All four must be green before a merge.
 # Rust — the product
 cd rust
 cargo fmt --all -- --check
-cargo clippy -j 2 --workspace --all-targets -- -D warnings
-cargo test -j 2 --workspace
-cargo deny check --config deny.toml   # when cargo-deny is installed
+cargo clippy -j 2 --workspace --all-targets --locked -- -D warnings
+cargo test -j 2 --workspace --locked --no-fail-fast
+cargo deny --config deny.toml check     # when cargo-deny is installed
 
 # Helper scripts (no npm install needed)
 node --test \
@@ -165,8 +183,25 @@ cargo run -q -p niki-smoke -- --niki rust/target/release/niki
 
 ## CI — what a pull request must pass
 
+`niki-agent` is protected by a repository ruleset: changes land through a pull
+request (required conversation resolution; a solo maintainer merges without a
+second approval, so raise the required approval count when a second maintainer
+joins), direct pushes, force pushes and deletion are blocked, and the required
+checks are:
+
+- `✅ CI Success`, `📚 docs site`, `🏗️ marketing site`, `🧪 helper scripts`
+- `🧪 installer tests (linux)`, `🧪 installer tests (windows, powershell)`,
+  `🧪 installer tests (windows, pwsh)`
+- `validate format`, `validate PR has no banned trailers`,
+  `validate title scope covers package dirs`
+
+`v*` tags are protected from deletion and non-fast-forward moves; publishing a
+release is a maintainer decision made by pushing the tag (or dispatching
+`Niki Release` from `niki-agent`), and the workflow stages a draft and verifies
+the hosted candidate before promotion.
+
 `ci.yml` runs the Rust gate and `cargo deny` (licences, bans and sources
-block; RustSec advisories are reported without blocking) and exposes the
+block; RustSec advisories are reported without blocking a PR) and exposes the
 aggregate **✅ CI Success**. A required `platforms` job runs clippy, the tests
 and the declared-minimum-toolchain check on macOS and Windows, and joins the
 aggregate.
@@ -177,8 +212,24 @@ PowerShell 5.1 and PowerShell 7. PR hygiene jobs enforce the branch
 name (`<user>/<scope>/<short-description>`), the Conventional Commit title and
 scope (`ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, `site`), the
 issue link, Markdown links, and no banned trailers. `niki-release.yml` runs on a
-`v*` tag only: it re-runs the Rust gate at the tag, builds, signs a provenance
-attestation per archive, and publishes.
+`v*` tag or manual dispatch from `niki-agent`: it runs the full Linux and native
+platform gates, blocks on `cargo deny` (advisories included, fail-closed),
+stages a draft release with provenance attestations, verifies the hosted draft
+assets on every platform, promotes the release, and verifies the published
+release through the literal README install commands.
+
+Repository settings that back the gates:
+
+- Actions workflow execution policy `Allow reviewed pull_request_target hygiene
+  workflows` (repo Actions policy id 41457) allowlists `pull_request_target`,
+  `issues` and `workflow_dispatch` only for the six reviewed hygiene workflows
+  (`block_fork_main_prs.yml`, `clear_pending_deletion.yml`,
+  `markdown_file_check.yml`, `pr_labeler.yml`, `require_issue_link.yml`,
+  `sync_priority_labels.yml`). GitHub blocks `pull_request_target` on public
+  repositories by default; these workflows are reviewed to checkout only the
+  base branch and never execute PR code.
+- SHA pinning of actions is required (`sha_pinning_required=true`).
+- Private vulnerability reporting is enabled (see `SECURITY.md`).
 
 ## Independence and public voice
 
@@ -202,8 +253,10 @@ attestation per archive, and publishes.
   lowercase unless it is a proper noun or a code identifier, and identifiers go
   in backticks.
 - The default branch is `niki-agent`. Never create `main` and never commit
-  directly on `niki-agent`: branch, open a PR, let CI pass, squash-merge with
-  `--delete-branch`, then update `niki-agent` with `git pull --ff-only`.
+  directly on `niki-agent`: branch, open a PR, let the required checks pass,
+  squash-merge with `--delete-branch`, then update `niki-agent` with
+  `git pull --ff-only`. The branch ruleset enforces this; see **CI** for the
+  required check list.
 - When a feature ships, add it to the **Shipped** list of the roadmap issue
   [#114](https://github.com/RavaniRoshan/niki/issues/114) and to
   `CHANGELOG.md` under `## [Unreleased]`.

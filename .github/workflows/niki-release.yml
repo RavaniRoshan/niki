@@ -12,16 +12,43 @@
 #   macos-x86_64    built on macos-26-intel (x86_64), smoke-tested the same way.
 #   windows-x86_64  built on windows-latest, smoke-tested the same way.
 #
+# Gates, in order. A tag or a manual dispatch cannot skip any of them:
+#   verify          Linux rustfmt, clippy -D warnings, the full workspace test
+#                   suite (--no-fail-fast), the declared MSRV build, helper
+#                   script tests, Linux installer tests, and the tag/version/SHA
+#                   agreement check.
+#   deny            `cargo deny` over advisories, bans, licences and sources,
+#                   fail-closed: an unreachable advisory database fails the job.
+#   docs-site/site  both sites sync/brand/version/typecheck/build at the tag.
+#   platform-gates  the native macOS (both architectures) and Windows gates:
+#                   rustfmt, clippy, tests, MSRV, and the Windows installer
+#                   tests under Windows PowerShell 5.1 and PowerShell 7.
+#   build           one release binary and archive per platform, installed from
+#                   the archive through the bundled installer (checksum sidecar
+#                   verified) with an exact `--version` assertion, then one real
+#                   headless turn via `niki-smoke`.
+#   stage           computes SHA256SUMS, signs a build-provenance attestation for
+#                   every archive and the checksum file, and creates a DRAFT
+#                   GitHub Release pinned to the release commit.
+#   verify-candidate downloads the hosted draft assets on every platform, proves
+#                   the checksum file covers exactly the four archives, verifies
+#                   the Sigstore attestation against the pinned repository,
+#                   workflow and source digest, installs from the verified
+#                   archive, and checks the installed binary's `--version` and
+#                   bytes.
+#   release         promotes the verified draft to a published release and
+#                   re-checks assets, prerelease state and the tag commit.
+#   post-publish    installs the public release with the literal README command
+#                   on every platform, then verifies the public archive checksum,
+#                   attestation and installed binary hash against the release.
+#
 # Every archive gets a signed build-provenance attestation (Sigstore, through
 # GitHub's attestation service), so a download can be checked against the
 # workflow run that built it:
 #
 #   gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki
 #
-# Nothing is built until the Rust gate (fmt, clippy, tests) passes at the
-# tagged commit, so a tag pushed before CI finished cannot publish a release.
-#
-# Trigger: push a `v*` tag, or dispatch manually.
+# Trigger: push a `v*` tag, or dispatch manually from `niki-agent`.
 
 name: "Niki Release"
 
@@ -34,20 +61,81 @@ on:
         required: true
         description: "Version without the leading v (e.g. 2.0.0)"
 
-# Builds read the repository; only the publishing job writes, and it asks for
-# that itself.
+# Builds read the repository; only the jobs that need write access ask for it.
 permissions:
   contents: read
+
+# One release at a time: two runs must never race to create or promote the
+# same tag or draft release.
+concurrency:
+  group: niki-release
+  cancel-in-progress: false
 
 jobs:
   verify:
     name: verify the tagged commit
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tag, version and commit agree
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          source_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' rust/Cargo.toml | head -1)"
+          echo "workspace version: ${source_version}"
+          if [ "$VERSION" != "$source_version" ]; then
+            echo "::error::release version '${VERSION}' does not match rust/Cargo.toml '${source_version}'"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$REF" != "refs/heads/niki-agent" ]; then
+              echo "::error::manual releases must be dispatched from niki-agent, not ${REF}"
+              exit 1
+            fi
+          else
+            if [ "v${VERSION}" != "$REF_NAME" ]; then
+              echo "::error::tag ${REF_NAME} does not match workspace version v${VERSION}"
+              exit 1
+            fi
+          fi
+          tag_commit="$(git ls-remote --tags origin "refs/tags/v${VERSION}^{}" | awk '{print $1}')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(git ls-remote --tags origin "refs/tags/v${VERSION}" | awk '{print $1}')"
+          fi
+          if [ -n "$tag_commit" ] && [ "$tag_commit" != "$GITHUB_SHA" ]; then
+            echo "::error::tag v${VERSION} points at ${tag_commit}, not ${GITHUB_SHA}"
+            exit 1
+          fi
 
       - name: Install the Rust toolchain
         run: |
@@ -72,7 +160,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
-          cargo test -j 4 --workspace --locked
+          cargo test -j 4 --workspace --locked --no-fail-fast
           # The declared minimum toolchain still builds the workspace, from the
           # same `rust-version` declaration CI checks.
           msrv="$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)"
@@ -80,10 +168,191 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           cargo +"$msrv" check --locked --workspace
 
+      - name: "🟢 Set up Node for the helper and installer tests"
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: "🧪 helper script tests"
+        run: |
+          set -euo pipefail
+          node --version
+          node --test \
+            .github/scripts/tests/checks/*.test.js \
+            .github/scripts/tests/labeling/*.test.js \
+            .github/scripts/tests/labeling/*.test.mjs \
+            .github/scripts/tests/workflows/*.test.js
+
+      - name: "🧪 Linux installer tests"
+        run: bash install/tests/install-sh.test.sh
+
+  deny:
+    name: "🛡️ cargo deny (release blocker)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The release is the one place an advisory must block: unlike the
+      # pull-request advisory leg, this job has no continue-on-error. The policy
+      # file also marks an unreachable advisory database as an error, so a
+      # network failure cannot read as a clean scan.
+      - name: "🛡️ cargo deny all checks"
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: rust/Cargo.toml
+          command: check
+          arguments: --config rust/deny.toml
+
+  docs-site:
+    name: "📚 docs site (release gate)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: "🟢 Set up Node"
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: "📦 Install"
+        working-directory: docs-site
+        run: npm ci --no-audit --no-fund
+
+      - name: "🏷 Check brand"
+        working-directory: docs-site
+        run: npm run check:brand
+
+      - name: "🏗 Build"
+        working-directory: docs-site
+        run: npm run build
+
+  site:
+    name: "🏗️ marketing site (release gate)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: "🥟 Set up Bun"
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: "📦 Install dependencies"
+        run: bun install --frozen-lockfile
+
+      - name: "🧠 Typecheck"
+        run: bun run typecheck
+
+      - name: "🏷️ Brand guard"
+        run: bun run check:brand
+
+      - name: "🧾 Changelog is current"
+        run: bun run check:changelog
+
+      - name: "🏷️ Version constant is current"
+        run: bun run check:version
+
+      - name: "🏗️ Build"
+        run: bun run build
+
+  platform-gates:
+    name: "🧭 candidate gate (${{ matrix.platform }}-${{ matrix.arch }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            platform: macos
+            arch: aarch64
+            expected_machine: arm64
+          - os: macos-26-intel
+            platform: macos
+            arch: x86_64
+            expected_machine: x86_64
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            expected_machine: ""
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Confirm the runner architecture
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          EXPECTED_MACHINE: ${{ matrix.expected_machine }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          actual="$(uname -m)"
+          if [ "$actual" != "$EXPECTED_MACHINE" ]; then
+            echo "::error::runner is $actual but the archive is named ${ARCH}"
+            exit 1
+          fi
+          echo "runner is $actual"
+
+      - name: Install the Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-candidate-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-candidate-
+
+      - name: Candidate rust gate
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
+          cargo test -j 4 --workspace --locked --no-fail-fast
+          msrv="$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)"
+          echo "declared rust-version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --workspace
+
+      - name: "🧪 Windows installer tests (Windows PowerShell 5.1)"
+        if: matrix.platform == 'windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File install/tests/install-ps1.test.ps1
+
+      - name: "🧪 Windows installer tests (PowerShell 7)"
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File install/tests/install-ps1.test.ps1
+
   build:
     name: build (${{ matrix.platform }}-${{ matrix.arch }})
-    needs: verify
+    needs: [verify, deny, docs-site, site, platform-gates]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -138,13 +407,23 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
           else
-            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
           fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       # The macOS labels name an architecture, and a label that quietly moved to
       # another host would publish a correctly named archive holding the wrong
@@ -201,17 +480,40 @@ jobs:
           stage="niki-${version}-${{ matrix.platform }}-${{ matrix.arch }}"
           extract="$RUNNER_TEMP/extract"
           prefix="$RUNNER_TEMP/niki-smoke"
+          rm -rf "$extract" "$prefix"
           mkdir -p "$extract"
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             powershell -NoProfile -Command \
               "Expand-Archive -Path '${stage}.zip' -DestinationPath '$extract'"
-            powershell -NoProfile -ExecutionPolicy Bypass \
-              -File "$extract/$stage/install.ps1" -Prefix "$prefix"
-            "$prefix/bin/niki.exe" --version
           else
             tar -xzf "${stage}.tar.gz" -C "$extract"
-            # The installer finds the extracted sibling binary and installs it.
-            NIKI_PREFIX="$prefix" bash "$extract/$stage/install.sh"
+          fi
+
+          # The extracted installer only installs a sibling binary that has a
+          # checksum beside it. Write the sidecar for the archive's own binary:
+          # this exercises the verified extracted path instead of the explicit
+          # unverified-local opt-in.
+          binary_name="${{ matrix.binary }}"
+          binary_path="$extract/$stage/$binary_name"
+          if command -v sha256sum >/dev/null 2>&1; then
+            binary_hash="$(sha256sum "$binary_path" | awk '{print $1}')"
+          else
+            binary_hash="$(shasum -a 256 "$binary_path" | awk '{print $1}')"
+          fi
+          printf '%s  %s\n' "$binary_hash" "$binary_name" > "$extract/$stage/SHA256SUMS"
+
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            powershell -NoProfile -ExecutionPolicy Bypass \
+              -File "$extract/$stage/install.ps1" -Prefix "$prefix" -Version "$version"
+            installed="$prefix/bin/niki.exe"
+          else
+            NIKI_PREFIX="$prefix" NIKI_VERSION="$version" bash "$extract/$stage/install.sh"
+            installed="$prefix/bin/niki"
+          fi
+          actual="$("$installed" --version | tr -d '\r')"
+          if [ "$actual" != "niki ${version}" ]; then
+            echo "::error::installed binary reports '${actual}', expected 'niki ${version}'"
+            exit 1
           fi
 
       # `--version` only proves the binary loads. This step runs one headless
@@ -228,9 +530,13 @@ jobs:
         run: |
           set -euo pipefail
           prefix="$RUNNER_TEMP/niki-smoke"
+          installed="$prefix/bin/niki"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            installed="$prefix/bin/niki.exe"
+          fi
           cd rust
           cargo build -q -p niki-smoke
-          ./target/debug/niki-smoke --niki "$prefix/bin/niki" --timeout 300
+          ./target/debug/niki-smoke --niki "$installed" --timeout 300
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -240,11 +546,11 @@ jobs:
             niki-*.zip
           if-no-files-found: error
 
-  release:
-    name: publish release
+  stage:
+    name: stage the draft release
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 20
     permissions:
       contents: write
       # Signing the provenance attestation: an OIDC token for Sigstore, and
@@ -257,22 +563,47 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
           else
-            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#v}"
           fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
-      - name: Checksum every artifact
+      - name: Verify the artifact set and write SHA256SUMS
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
           set -euo pipefail
+          expected="$(printf '%s\n' \
+            "niki-${VERSION}-linux-x86_64.tar.gz" \
+            "niki-${VERSION}-macos-aarch64.tar.gz" \
+            "niki-${VERSION}-macos-x86_64.tar.gz" \
+            "niki-${VERSION}-windows-x86_64.zip" | sort)"
+          actual="$(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) \
+            -exec basename {} \; | sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::artifact set does not match the four release archives"
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual"
+            exit 1
+          fi
+
           cd artifacts
           # `download-artifact` nests each artifact in its own directory, but the
           # release publishes the files flat. Record basenames only, so
@@ -282,6 +613,7 @@ jobs:
             | while read -r hash path; do printf '%s  %s\n' "$hash" "$(basename "$path")"; done \
             > SHA256SUMS
           cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS | tr -d ' ')" = "4"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
@@ -289,12 +621,17 @@ jobs:
           subject-path: |
             artifacts/**/niki-*.tar.gz
             artifacts/**/niki-*.zip
+            artifacts/SHA256SUMS
 
-      - name: Create the release
+      - name: Create the draft release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ steps.version.outputs.value }}
           name: Niki Agent v${{ steps.version.outputs.value }}
+          # Pin the tag (created at promotion time for a manual dispatch) to the
+          # exact commit these artifacts were built and verified at.
+          target_commitish: ${{ github.sha }}
+          draft: true
           # The release body is written for the person installing it. GitHub's
           # generated notes are a list of merged pull-request titles, which is
           # development bookkeeping, so it stays off.
@@ -305,17 +642,493 @@ jobs:
           # installer's unpinned path never lands on one by accident.
           prerelease: ${{ contains(steps.version.outputs.value, '-') }}
           # Named one by one: with fail_on_unmatched_files, a platform whose
-          # archive went missing fails the publish instead of shipping a
-          # release that silently lacks it.
+          # archive went missing fails the stage instead of creating a draft
+          # that silently lacks it.
           files: |
             artifacts/**/niki-*-linux-x86_64.tar.gz
             artifacts/**/niki-*-macos-aarch64.tar.gz
             artifacts/**/niki-*-macos-x86_64.tar.gz
             artifacts/**/niki-*-windows-x86_64.zip
+            artifacts/SHA256SUMS
           fail_on_unmatched_files: true
 
-      - name: Upload checksums
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        with:
-          tag_name: v${{ steps.version.outputs.value }}
-          files: artifacts/SHA256SUMS
+  verify-candidate:
+    name: "🔎 verify hosted candidate (${{ matrix.platform }}-${{ matrix.arch }})"
+    needs: stage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    # Reading a draft release's assets needs a token with write access to
+    # contents on this repository; the assets are only downloaded, and the
+    # workflow runs from the trusted tag or default branch.
+    permissions:
+      contents: write
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: x86_64
+            ext: tar.gz
+            binary: niki
+          - os: macos-26
+            platform: macos
+            arch: aarch64
+            ext: tar.gz
+            binary: niki
+          - os: macos-26-intel
+            platform: macos
+            arch: x86_64
+            ext: tar.gz
+            binary: niki
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            ext: zip
+            binary: niki.exe
+    steps:
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm the runner architecture
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.arch }}" in
+            aarch64) expected=arm64 ;;
+            x86_64) expected=x86_64 ;;
+            *) echo "::error::unknown arch ${{ matrix.arch }}"; exit 1 ;;
+          esac
+          actual="$(uname -m)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::runner is $actual but the archive is named ${{ matrix.arch }}"
+            exit 1
+          fi
+          echo "runner is $actual"
+
+      - name: Download the hosted draft assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/candidate"
+          rm -rf "$dl" && mkdir -p "$dl"
+          gh release download "v${VERSION}" --repo RavaniRoshan/niki --dir "$dl"
+          echo "downloaded:"
+          ls -1 "$dl"
+
+      - name: Verify hosted checksums, provenance and installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SOURCE_DIGEST: ${{ github.sha }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/candidate"
+          archive="niki-${VERSION}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.ext }}"
+
+          expected_files="$(printf '%s\n' \
+            "SHA256SUMS" \
+            "niki-${VERSION}-linux-x86_64.tar.gz" \
+            "niki-${VERSION}-macos-aarch64.tar.gz" \
+            "niki-${VERSION}-macos-x86_64.tar.gz" \
+            "niki-${VERSION}-windows-x86_64.zip" | sort)"
+          actual_files="$(ls -1 "$dl" | sort)"
+          if [ "$actual_files" != "$expected_files" ]; then
+            echo "::error::hosted draft assets do not match the release set"
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected_files" "$actual_files"
+            exit 1
+          fi
+
+          sha256_of() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" | awk '{print $1}'
+            else
+              shasum -a 256 "$1" | awk '{print $1}'
+            fi
+          }
+
+          entry_names="$(awk '{print $2}' "$dl/SHA256SUMS" | sort)"
+          expected_archives="$(printf '%s\n' \
+            "niki-${VERSION}-linux-x86_64.tar.gz" \
+            "niki-${VERSION}-macos-aarch64.tar.gz" \
+            "niki-${VERSION}-macos-x86_64.tar.gz" \
+            "niki-${VERSION}-windows-x86_64.zip" | sort)"
+          if [ "$entry_names" != "$expected_archives" ]; then
+            echo "::error::SHA256SUMS does not cover exactly the four release archives"
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected_archives" "$entry_names"
+            exit 1
+          fi
+          while read -r hash name; do
+            [ -n "$name" ] || continue
+            actual="$(sha256_of "$dl/$name")"
+            if [ "$actual" != "$hash" ]; then
+              echo "::error::checksum mismatch for $name"
+              exit 1
+            fi
+            echo "checksum ok: $name"
+          done < "$dl/SHA256SUMS"
+
+          for subject in "$archive" SHA256SUMS; do
+            gh attestation verify "$dl/$subject" \
+              --repo RavaniRoshan/niki \
+              --signer-workflow RavaniRoshan/niki/.github/workflows/niki-release.yml \
+              --source-digest "$SOURCE_DIGEST" \
+              --source-ref "$SOURCE_REF" \
+              --deny-self-hosted-runners
+            echo "attestation ok: $subject"
+          done
+
+          stage="niki-${VERSION}-${{ matrix.platform }}-${{ matrix.arch }}"
+          extract="$RUNNER_TEMP/candidate-extract"
+          prefix="$RUNNER_TEMP/candidate-prefix"
+          rm -rf "$extract" "$prefix"
+          mkdir -p "$extract"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            powershell -NoProfile -Command \
+              "Expand-Archive -Path '$dl/$archive' -DestinationPath '$extract'"
+            powershell -NoProfile -ExecutionPolicy Bypass \
+              -File "$extract/$stage/install.ps1" \
+              -Archive "$dl/$archive" -Version "$VERSION" -Prefix "$prefix"
+            installed="$prefix/bin/niki.exe"
+          else
+            tar -xzf "$dl/$archive" -C "$extract"
+            NIKI_ARCHIVE="$dl/$archive" NIKI_VERSION="$VERSION" NIKI_PREFIX="$prefix" \
+              bash "$extract/$stage/install.sh"
+            installed="$prefix/bin/niki"
+          fi
+          actual="$("$installed" --version | tr -d '\r')"
+          if [ "$actual" != "niki ${VERSION}" ]; then
+            echo "::error::installed binary reports '${actual}', expected 'niki ${VERSION}'"
+            exit 1
+          fi
+          installed_hash="$(sha256_of "$installed")"
+          archive_binary="$(find "$extract" -type f \( -name niki -o -name niki.exe \) | head -1)"
+          test -n "$archive_binary"
+          archive_hash="$(sha256_of "$archive_binary")"
+          if [ "$installed_hash" != "$archive_hash" ]; then
+            echo "::error::installed binary does not match the hosted archive's binary"
+            exit 1
+          fi
+          echo "candidate verified: $installed"
+
+  release:
+    name: promote the verified release
+    needs: verify-candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Promote the draft only after every candidate check passed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SOURCE_DIGEST: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo="RavaniRoshan/niki"
+          release_api="repos/${repo}/releases/tags/v${VERSION}"
+
+          is_draft="$(gh api "$release_api" --jq .draft)"
+          if [ "$is_draft" != "true" ]; then
+            echo "::error::v${VERSION} is not a draft release; refusing to overwrite it"
+            exit 1
+          fi
+          prerelease="$(gh api "$release_api" --jq .prerelease)"
+          case "$VERSION" in
+            *-*) expected_prerelease="true" ;;
+            *) expected_prerelease="false" ;;
+          esac
+          if [ "$prerelease" != "$expected_prerelease" ]; then
+            echo "::error::v${VERSION} prerelease flag is ${prerelease}, expected ${expected_prerelease}"
+            exit 1
+          fi
+          asset_names="$(gh api "$release_api" --jq '.assets[].name' | sort)"
+          expected_assets="$(printf '%s\n' \
+            "SHA256SUMS" \
+            "niki-${VERSION}-linux-x86_64.tar.gz" \
+            "niki-${VERSION}-macos-aarch64.tar.gz" \
+            "niki-${VERSION}-macos-x86_64.tar.gz" \
+            "niki-${VERSION}-windows-x86_64.zip" | sort)"
+          if [ "$asset_names" != "$expected_assets" ]; then
+            echo "::error::draft release assets do not match the expected set"
+            printf 'expected:\n%s\nactual:\n%s\n' "$expected_assets" "$asset_names"
+            exit 1
+          fi
+
+          check_tag() {
+            local tag_type tag_sha
+            tag_type="$(gh api "repos/${repo}/git/ref/tags/v${VERSION}" --jq .object.type 2>/dev/null || true)"
+            if [ -z "$tag_type" ]; then
+              if [ "$1" = "required" ]; then
+                echo "::error::tag v${VERSION} does not exist after promotion"
+                exit 1
+              fi
+              return 0
+            fi
+            tag_sha="$(gh api "repos/${repo}/git/ref/tags/v${VERSION}" --jq .object.sha)"
+            if [ "$tag_type" = "tag" ]; then
+              tag_sha="$(gh api "repos/${repo}/git/tags/${tag_sha}" --jq .object.sha)"
+            fi
+            if [ "$tag_sha" != "$SOURCE_DIGEST" ]; then
+              echo "::error::tag v${VERSION} points at ${tag_sha}, not ${SOURCE_DIGEST}"
+              exit 1
+            fi
+          }
+          check_tag optional
+
+          gh release edit "v${VERSION}" --repo "$repo" --draft=false
+
+          is_draft="$(gh api "$release_api" --jq .draft)"
+          if [ "$is_draft" != "false" ]; then
+            echo "::error::v${VERSION} is still a draft after promotion"
+            exit 1
+          fi
+          published_assets="$(gh api "$release_api" --jq '.assets[].name' | sort)"
+          if [ "$published_assets" != "$expected_assets" ]; then
+            echo "::error::published release assets do not match the expected set"
+            exit 1
+          fi
+          check_tag required
+          echo "published v${VERSION} from ${SOURCE_DIGEST}"
+
+  post-publish:
+    name: "📦 post-publish verify (${{ matrix.platform }}-${{ matrix.arch }})"
+    needs: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: x86_64
+            ext: tar.gz
+            binary: niki
+          - os: macos-26
+            platform: macos
+            arch: aarch64
+            ext: tar.gz
+            binary: niki
+          - os: macos-26-intel
+            platform: macos
+            arch: x86_64
+            ext: tar.gz
+            binary: niki
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            ext: zip
+            binary: niki.exe
+    steps:
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            raw="${INPUT_VERSION:-}"
+            version="${raw#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*)
+              echo "::error::invalid release version: '$version'"
+              exit 1
+              ;;
+          esac
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm the runner architecture
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.arch }}" in
+            aarch64) expected=arm64 ;;
+            x86_64) expected=x86_64 ;;
+            *) echo "::error::unknown arch ${{ matrix.arch }}"; exit 1 ;;
+          esac
+          actual="$(uname -m)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::runner is $actual but the archive is named ${{ matrix.arch }}"
+            exit 1
+          fi
+          echo "runner is $actual"
+
+      # The literal README install command, in a disposable runner: no prefix
+      # override, no archive override, no checksum bypass.
+      - name: "Install the published release with the documented Unix command"
+        if: matrix.platform != 'windows'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
+            | NIKI_VERSION="$VERSION" bash
+          binary="$HOME/.local/niki/bin/niki"
+          actual="$("$binary" --version | tr -d '\r')"
+          if [ "$actual" != "niki ${VERSION}" ]; then
+            echo "::error::installed binary reports '${actual}', expected 'niki ${VERSION}'"
+            exit 1
+          fi
+          echo "NIKI_INSTALLED_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: "Install the published release with the documented Windows command"
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:NIKI_VERSION = $env:VERSION
+          irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
+          $binary = Join-Path $env:LOCALAPPDATA 'niki\bin\niki.exe'
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw "installed binary missing: $binary"
+          }
+          $actual = ((& $binary --version) | Out-String).Trim()
+          if ($actual -ne "niki $($env:VERSION)") {
+            throw "installed binary reports '$actual', expected 'niki $($env:VERSION)'"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "NIKI_INSTALLED_BIN=$binary"
+
+      - name: Verify the public archive, attestation and installed hash
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SOURCE_DIGEST: ${{ github.sha }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          repository="RavaniRoshan/niki"
+          archive="niki-${VERSION}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.ext }}"
+          base="https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}"
+          dl="$RUNNER_TEMP/public-release"
+          rm -rf "$dl" && mkdir -p "$dl"
+
+          release_api="repos/${repository}/releases/tags/v${VERSION}"
+          if [ "$(gh api "$release_api" --jq .draft)" != "false" ]; then
+            echo "::error::v${VERSION} is not published"
+            exit 1
+          fi
+          expected_assets="$(printf '%s\n' \
+            "SHA256SUMS" \
+            "niki-${VERSION}-linux-x86_64.tar.gz" \
+            "niki-${VERSION}-macos-aarch64.tar.gz" \
+            "niki-${VERSION}-macos-x86_64.tar.gz" \
+            "niki-${VERSION}-windows-x86_64.zip" | sort)"
+          if [ "$(gh api "$release_api" --jq '.assets[].name' | sort)" != "$expected_assets" ]; then
+            echo "::error::public release assets do not match the expected set"
+            exit 1
+          fi
+          curl -fsSL -o "$dl/SHA256SUMS" "${base}/SHA256SUMS"
+          curl -fsSL -o "$dl/$archive" "${base}/${archive}"
+          echo "public release assets:"
+          ls -l "$dl"
+
+          sha256_of() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" | awk '{print $1}'
+            else
+              shasum -a 256 "$1" | awk '{print $1}'
+            fi
+          }
+
+          expected_hash="$(awk -v name="$archive" '$2 == name { print $1; exit }' "$dl/SHA256SUMS")"
+          test -n "$expected_hash"
+          actual_hash="$(sha256_of "$dl/$archive")"
+          if [ "$actual_hash" != "$expected_hash" ]; then
+            echo "::error::public archive checksum mismatch for $archive"
+            exit 1
+          fi
+          echo "public checksum ok: $archive"
+
+          for subject in "$archive" SHA256SUMS; do
+            gh attestation verify "$dl/$subject" \
+              --repo "$repository" \
+              --signer-workflow "${repository}/.github/workflows/niki-release.yml" \
+              --source-digest "$SOURCE_DIGEST" \
+              --source-ref "$SOURCE_REF" \
+              --deny-self-hosted-runners
+            echo "public attestation ok: $subject"
+          done
+
+          extract="$RUNNER_TEMP/public-extract"
+          rm -rf "$extract" && mkdir -p "$extract"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            powershell -NoProfile -Command \
+              "Expand-Archive -Path '$dl/$archive' -DestinationPath '$extract'"
+          else
+            tar -xzf "$dl/$archive" -C "$extract"
+          fi
+          archive_binary="$(find "$extract" -type f \( -name niki -o -name niki.exe \) | head -1)"
+          test -n "$archive_binary"
+
+          installed="$NIKI_INSTALLED_BIN"
+          if [ "${{ matrix.platform }}" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+            installed="$(cygpath -u "$installed")"
+          fi
+          installed_hash="$(sha256_of "$installed")"
+          archive_hash="$(sha256_of "$archive_binary")"
+          if [ "$installed_hash" != "$archive_hash" ]; then
+            echo "::error::installed binary does not match the public archive's binary"
+            exit 1
+          fi
+          echo "post-publish verified: installed binary matches the attested public archive"

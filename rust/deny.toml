@@ -5,9 +5,11 @@
 # advisory against a dependency is seen the day it is published and fixed in
 # its own pull request.
 #
-# The scheduled `Dependency review` workflow runs the same advisory check on
-# Mondays even in weeks without commits, and fails closed: an advisory
-# database it could not fetch is a failed run, never a silent pass.
+# The release workflow runs `cargo deny check` over every check as a blocking
+# gate, and the scheduled `Dependency review` workflow runs the same advisory
+# check on Mondays even in weeks without commits. Both fail closed: an advisory
+# database that could not be fetched makes cargo-deny exit non-zero, and neither
+# job suppresses that failure.
 #
 # Dispositions: every advisory that touches a shipped release gets a row in
 # the release cycle's advisory-disposition table (owner, review date, and
