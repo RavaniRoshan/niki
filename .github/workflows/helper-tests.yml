@@ -43,3 +43,29 @@ jobs:
             .github/scripts/tests/labeling/*.test.js \
             .github/scripts/tests/labeling/*.test.mjs \
             .github/scripts/tests/workflows/*.test.js
+
+  installer-linux:
+    name: "🧪 installer tests (linux)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🧪 install.sh regression tests"
+        run: bash install/tests/install-sh.test.sh
+
+  installer-windows:
+    name: "🧪 installer tests (windows, ${{ matrix.shell }})"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🧪 install.ps1 regression tests"
+        run: ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File install/tests/install-ps1.test.ps1
