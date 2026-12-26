@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 249698e396dc06ead0ae5f82cb70f3f9c6d52b83312a34d7456d86a99fa9ae0e
+  source-sha256: 281a32244b077aacfe056abdc22a77c5e2456e55e5c3e72ac9b9a450e71c267a
 -->
 # Changelog
 
@@ -132,12 +132,14 @@ The product is a single Rust binary, distributed as one archive per platform.
   any test runs, and runs that test with the requirement set plus the preview
   browser tests with Chromium's own sandbox; the release verify gate does the
   same.
-
-### Fixed
-
 - An SSE stream that sends `[DONE]` without ever reporting a finish reason is
   now a stream error with the partial text preserved, matching the documented
   rule that a stream ending without a finish reason is not a completed turn.
+- The full-screen transcript no longer leaves off the last character of a
+  streamed answer when the final text delta and a new row (such as the closing
+  summary) arrive in the same frame; the transcript cache refreshes the
+  previously streaming row, including its wrapped line count, before counting
+  appended rows.
 
 ### Security
 

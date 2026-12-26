@@ -43,13 +43,9 @@ export const CHANGELOG: ChangelogRelease[] = [
           "Project policy is reconciled when a session is resumed, forked or loaded over ACP: a project cap or `read_only` restriction tightened while disconnected wins over a saved pin, and elevation above it is refused. Restoring a session rooted elsewhere is refused, and stale queued intent from the previous view is dropped.",
           "Pending steering, session restrictions and the single-effect guarantee survive a mid-turn context compaction.",
           "`/duo` status only reports work from real telemetry: before a goal it says the planner is unavailable, and with a goal but no worker it says the live worker is off rather than claiming activity. `/duo pause` and `/duo resume` act on the live planner when `[duo].enabled = true` and explain otherwise. README, keymap, UI and Duo documentation describe the guarded-Auto default, recipient switching, goal evidence, and the opt-in live planner worker and bounded decision router.",
-          "The restricted profile now fails closed everywhere: a missing `bwrap`, and any non-Linux host, refuses the command with a message naming the missing capability instead of building a host command. The containment test checks real confinement under bubblewrap (outside write, host loopback listener, secret environment variables, fake-home credential files, spawned descendant) and fails rather than skips when `NIKI_REQUIRE_SANDBOX=1` is set. A dedicated Linux CI job installs bubblewrap, verifies the capability before any test runs, and runs that test with the requirement set plus the preview browser tests with Chromium's own sandbox; the release verify gate does the same."
-        ]
-      },
-      {
-        "title": "Fixed",
-        "items": [
-          "An SSE stream that sends `[DONE]` without ever reporting a finish reason is now a stream error with the partial text preserved, matching the documented rule that a stream ending without a finish reason is not a completed turn."
+          "The restricted profile now fails closed everywhere: a missing `bwrap`, and any non-Linux host, refuses the command with a message naming the missing capability instead of building a host command. The containment test checks real confinement under bubblewrap (outside write, host loopback listener, secret environment variables, fake-home credential files, spawned descendant) and fails rather than skips when `NIKI_REQUIRE_SANDBOX=1` is set. A dedicated Linux CI job installs bubblewrap, verifies the capability before any test runs, and runs that test with the requirement set plus the preview browser tests with Chromium's own sandbox; the release verify gate does the same.",
+          "An SSE stream that sends `[DONE]` without ever reporting a finish reason is now a stream error with the partial text preserved, matching the documented rule that a stream ending without a finish reason is not a completed turn.",
+          "The full-screen transcript no longer leaves off the last character of a streamed answer when the final text delta and a new row (such as the closing summary) arrive in the same frame; the transcript cache refreshes the previously streaming row, including its wrapped line count, before counting appended rows."
         ]
       },
       {
