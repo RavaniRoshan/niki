@@ -16,7 +16,7 @@ import {
   CopyButton,
   SectionEyebrow,
 } from '../../../shared';
-import { VERSION } from '../../../shared/version';
+import { PUBLISHED_VERSION, VERSION } from '../../../shared/version';
 import { ReleaseCampaignStage } from '../../../widgets/release-campaign/ui/ReleaseCampaignStage';
 import { PageShell } from '../../../widgets/page-shell';
 
@@ -24,7 +24,7 @@ const DOCS_URL = 'https://niki-docs.vercel.app';
 const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 const RELEASE_NOTES_URL = '/changelog#v2-11-0-beta-1';
 
-const INSTALL_BETA = `curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | NIKI_VERSION=${VERSION} bash`;
+const BUILD_SOURCE = `git clone ${GITHUB_URL}.git && cd niki/rust && cargo build --release -p niki --bin niki`;
 
 const HERO_FACTS = [
   {
@@ -81,6 +81,9 @@ const COMMANDS = [
   { cmd: '/duo <outcome>', effect: 'Warns with the configured allowance, then starts a goal with the planner lane enabled.' },
   { cmd: '/duo sleep', effect: 'Puts the planner to sleep until an explicit /duo wake.' },
   { cmd: '/duo wake', effect: 'Wakes the planner; a sleeping lane makes zero model calls by state.' },
+  { cmd: '/duo pause', effect: 'Pauses the live planner worker; needs [duo].enabled = true, otherwise answers with a notice.' },
+  { cmd: '/duo resume', effect: 'Resumes a paused planner worker and says so; needs the live worker.' },
+  { cmd: '/duo recap', effect: 'Prints a local return summary of the active goal and lane state.' },
   { cmd: '/duo stop', effect: 'Stops the planner and closes the active goal.' },
   { cmd: '/duo solo', effect: 'Stops the planner and closes the goal, leaving a solo session.' },
 ];
@@ -125,8 +128,8 @@ const BETA_SHIPPED = [
     body: 'Composer targets parsed only at the start of a message, with a separate draft and cursor per lane.',
   },
   {
-    title: 'Planner role + policy',
-    body: 'Read-only tool registry, decision classes with authorized defaults, and typed peer envelopes — implemented and tested against scripted fixtures.',
+    title: 'Planner worker + policy',
+    body: 'With [duo].enabled = true, a read-only planner worker runs beside the coder under one shared token ledger, with decision classes, typed peer messages and sleep/wake state. Default false runs the coder lane alone.',
   },
   {
     title: '[duo.decision] router',
@@ -177,15 +180,15 @@ function SectionIntro({ title, children }: { title: string; children: React.Reac
 export function DuoPage() {
   return (
     <PageShell
-      title="Niki Duo beta"
-      description={`Niki Duo ${VERSION}: goals that keep moving until their criteria hold, with an experimental read-only planning lane, typed peer messages and a visible token allowance.`}
+      title="Niki Duo (source beta)"
+      description={`Niki Duo ${VERSION} (unreleased source): goals that keep moving until their criteria hold, with an experimental read-only planning lane, typed peer messages and a visible token allowance.`}
     >
       <div className="mx-auto w-full max-w-[1100px] px-5 py-8 md:px-8 md:py-12">
         <Card>
           <SectionEyebrow
             index="NEW"
-            label="Niki Duo · beta"
-            rightMeta={`v${VERSION} · 16 DEC 2026`}
+            label="Niki Duo · source beta"
+            rightMeta={`source v${VERSION} · UNRELEASED`}
           />
 
           <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-2 lg:divide-x lg:divide-y-0">
@@ -197,7 +200,7 @@ export function DuoPage() {
                 Two lanes. One terminal. One finish line.
               </h1>
               <p className="mt-5 max-w-[56ch] text-[15px] leading-[1.65] text-muted-foreground">
-                Niki Duo is the beta work surface for long jobs. Start a goal with criteria
+                Niki Duo is the experimental work surface in the 2.11 source tree. Start a goal with criteria
                 and let the session keep starting turns on its own until every one holds.
                 Switch on the experimental planning lane for a read-only second brain beside
                 the coder — always behind a visible token allowance.
@@ -205,7 +208,7 @@ export function DuoPage() {
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
                 <a href="/download" className={`${BTN.base} ${BTN.primary}`}>
                   <Download className="w-4 h-4" aria-hidden="true" />
-                  Install the beta
+                  Download stable v{PUBLISHED_VERSION}
                 </a>
                 <a href={`${DOCS_URL}/duo`} className={`${BTN.base} ${BTN.secondary}`}>
                   Read the Duo guide
@@ -477,8 +480,9 @@ export function DuoPage() {
                     <span>
                       <code className="font-mono text-[12px] text-foreground">/duo pause</code> and{' '}
                       <code className="font-mono text-[12px] text-foreground">/duo resume</code>{' '}
-                      are not available in this beta; the notice says they arrive with the
-                      second worker lane.
+                      control the live planner worker; without{' '}
+                      <code className="font-mono text-[12px] text-foreground">[duo].enabled = true</code>{' '}
+                      they answer with a notice saying the planner worker is not running.
                     </span>
                   </li>
                 </ul>
@@ -552,8 +556,8 @@ export function DuoPage() {
           <Card>
             <SectionEyebrow
               index="05"
-              label="In this beta"
-              rightMeta={`v${VERSION} · HONEST SCOPE`}
+              label="In this source tree"
+              rightMeta={`source v${VERSION} · HONEST SCOPE`}
             />
             <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               <div className="p-6 sm:p-8 lg:col-span-7 lg:p-10">
@@ -561,9 +565,9 @@ export function DuoPage() {
                   What is working today.
                 </h2>
                 <p className="mt-3 max-w-[58ch] text-[14px] leading-relaxed text-muted-foreground">
-                  Niki Duo ships in 2.11.0-beta.1 with the goal loop and the full control
-                  surface. Everything below is in the build and covered by the Rust test
-                  gate; the second worker is the next step.
+                  Niki Duo is in the 2.11.0-beta.1 source tree with the goal loop, the control
+                  surface and the opt-in planner worker. No GitHub pre-release is tagged yet; the
+                  newest published release is v{PUBLISHED_VERSION}.
                 </p>
                 <ul className="mt-6 divide-y divide-grid border-y border-grid">
                   {BETA_SHIPPED.map((item) => (
@@ -581,34 +585,39 @@ export function DuoPage() {
               <div className="flex flex-col p-6 sm:p-8 lg:col-span-5 lg:p-10">
                 <div className="flex items-center gap-2">
                   <span className="rounded-[2px] border border-grid-strong px-1.5 py-0.5 font-tech text-[10px] uppercase tracking-[0.14em] text-chart-1 dark:text-chart-2">
-                    Beta · next
+                    Opt-in
                   </span>
                   <span className="font-tech text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
-                    the live second worker
+                    [duo].enabled
                   </span>
                 </div>
                 <h2 className="mt-4 font-display text-[26px] font-semibold leading-[1.12] tracking-[-0.025em] text-foreground sm:text-[30px]">
-                  The planner worker lands next.
+                  The planner worker is opt-in.
                 </h2>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                  The Duo control surface, the planner role, the decision policy, the peer
-                  envelopes and the optional decision model are implemented and unit-tested.
-                  The live second worker that runs planner turns is not wired into the app
-                  yet — and this page says so.
+                  With <code className="font-mono text-[11px] text-foreground">[duo].enabled = true</code>{' '}
+                  in <code className="font-mono text-[11px] text-foreground">config.toml</code>, /duo
+                  starts a second, read-only planner worker beside the coder; both draw from one
+                  shared token ledger. The default is false, so /duo runs the goal in the coder lane
+                  alone and its warning says so.
                 </p>
                 <ul className="mt-4 space-y-2 text-[12.5px] leading-relaxed text-muted-foreground">
                   <li className="border-t border-grid pt-2.5">
-                    Until it lands, goal work runs inside the goal loop on the coder lane,
-                    and sending to <code className="font-mono text-[11px] text-foreground">@planner</code> answers with a notice.
+                    The planner registers <code className="font-mono text-[11px] text-foreground">read_file</code>,{' '}
+                    <code className="font-mono text-[11px] text-foreground">list_dir</code>,{' '}
+                    <code className="font-mono text-[11px] text-foreground">grep</code> and{' '}
+                    <code className="font-mono text-[11px] text-foreground">glob</code>; writes, shell,
+                    task, web and input tools are refused at dispatch.
                   </li>
                   <li className="border-t border-grid pt-2.5">
-                    <code className="font-mono text-[11px] text-foreground">[duo]</code> token bounds are parsed
-                    and validated at startup and named in the warning; enforcement during
-                    turns arrives with the second worker.
+                    Admissions are enforced by one shared ledger for the coder, planner, retries and
+                    router calls; a missing usage report keeps the reservation and is shown as
+                    uncertain.
                   </li>
                   <li className="border-t border-grid pt-2.5">
                     The <code className="font-mono text-[11px] text-foreground">[duo.decision]</code> router is
-                    validated and tested, but the turn loop does not call it yet.
+                    off by default, needs a validated model reference, and never changes a
+                    permission or mode.
                   </li>
                 </ul>
                 <div className="mt-6 flex flex-wrap gap-2">
@@ -645,8 +654,8 @@ export function DuoPage() {
           <Card className="overflow-hidden border-grid-strong bg-background/60">
             <SectionEyebrow
               index="GET STARTED"
-              label="Run the beta"
-              rightMeta={`v${VERSION}`}
+              label="Build the source tree"
+              rightMeta={`source v${VERSION}`}
             />
             <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               <div className="p-6 sm:p-8 lg:col-span-7 lg:p-10">
@@ -654,15 +663,16 @@ export function DuoPage() {
                   Give it a goal. Watch it finish.
                 </h2>
                 <p className="mt-4 max-w-[56ch] text-[14px] leading-relaxed text-muted-foreground">
-                  Install the 2.11.0-beta.1 pre-release, run niki in your repository, and type
+                  No beta pre-release is tagged yet. Build the 2.11.0-beta.1 source tree (Rust 1.89
+                  or newer), run niki in your repository, and type
                   <code className="mx-1 font-mono text-[12px] text-foreground">/duo &lt;outcome&gt;</code>
-                  with criteria your tests can prove. Stable installs stay on the current
-                  release unless you set NIKI_VERSION.
+                  with criteria your tests can prove. Stable v{PUBLISHED_VERSION} stays available on
+                  the download page.
                 </p>
                 <div className="mt-6 flex flex-wrap items-center gap-2.5">
                   <a href="/download" className={`${BTN.base} ${BTN.primary}`}>
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    Install the beta
+                    Download stable v{PUBLISHED_VERSION}
                   </a>
                   <a href={GITHUB_URL} className={`${BTN.base} ${BTN.secondary}`} rel="noreferrer">
                     GitHub
@@ -676,16 +686,18 @@ export function DuoPage() {
 
               <div className="flex flex-col justify-center p-6 sm:p-8 lg:col-span-5 lg:p-10">
                 <p className="font-tech text-[10.5px] uppercase tracking-[0.16em] text-muted-foreground">
-                  Install the beta · Linux &amp; macOS
+                  Build from source · Rust 1.89+
                 </p>
                 <div className="mt-3 flex items-start gap-2 border border-grid bg-background/70 p-3">
                   <code className="min-w-0 flex-1 break-words font-mono text-[11px] leading-[1.6] text-foreground">
-                    {INSTALL_BETA}
+                    {BUILD_SOURCE}
                   </code>
-                  <CopyButton value={INSTALL_BETA} label="Copy" />
+                  <CopyButton value={BUILD_SOURCE} label="Copy" />
                 </div>
                 <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
-                  Verify the archive against SHA256SUMS, or pick a different platform on the{' '}
+                  The binary lands at <code className="font-mono text-[11px] text-foreground">rust/target/release/niki</code>.
+                  Set <code className="font-mono text-[11px] text-foreground">[duo].enabled = true</code> in
+                  config.toml for the live planner worker, or install stable v{PUBLISHED_VERSION} from the{' '}
                   <a href="/download" className="underline decoration-grid-strong underline-offset-2 hover:text-foreground">
                     download page
                   </a>
@@ -710,7 +722,7 @@ export function DuoPage() {
         </section>
 
         <p className="mt-6 text-center font-tech text-[10.5px] uppercase tracking-[0.16em] text-muted-foreground">
-          Niki Duo is beta software · one binary, no runtime · no account, no telemetry
+          Niki Duo is experimental source-tree software · one binary, no runtime · no account, no telemetry
         </p>
       </div>
     </PageShell>

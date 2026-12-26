@@ -5,7 +5,7 @@ the checks CI runs, and the conventions a pull request has to follow.
 
 ## Set up
 
-The product is the Rust workspace in `rust/`. Requires a Rust toolchain (1.85+).
+The product is the Rust workspace in `rust/`. Requires a Rust toolchain (1.89+).
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki.git
@@ -36,15 +36,15 @@ cd site && bun install --frozen-lockfile && bun run typecheck && bun run check:b
 cd docs-site && npm ci && npm run check:brand && npm run build
 ```
 
-`docs-site` mirrors five repository Markdown files; edit the source document and
+`docs-site` mirrors seven repository Markdown files; edit the source document and
 run `npm run sync` there, never the generated copy.
 
 ## Pull requests
 
 - Branch names are `<github-username>/<scope>/<short-description>`.
 - Titles follow Conventional Commits: `type(scope): description`. Allowed
-  scopes are `ci`, `code`, `deps`, `docs`, `examples`, `infra`, `quickjs`,
-  `repo`, `rust`, `sdk`, and `site`. Use `rust` for the workspace, `site` for
+  scopes are `ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, and
+  `site`. Use `rust` for the workspace, `site` for
   the marketing site, `docs` for the documentation set, and `repo` for
   repository-wide changes. A title scope has to cover every package directory
   the PR touches.

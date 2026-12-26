@@ -4,17 +4,38 @@ title: Beta
 
 # Beta builds
 
-Niki is usable today and still moving. A beta build is a tagged GitHub
-pre-release: it passed the same Rust test gate as a stable release, but a
-behaviour may change again before the next stable tag. Betas are for people who
-want the newest fixes and are willing to report what breaks.
+Niki is usable today and still moving. A beta build is published as a tagged
+GitHub pre-release: it passes the same Rust test gate as a stable release, but
+a behaviour may change again before the next stable tag. Betas are for people
+who want the newest fixes and are willing to report what breaks.
 
-The current beta is **2.11.0-beta.1**: Niki Duo (`/goal` and the experimental
+## Current versions
+
+| What | Version | Where it lives |
+| --- | --- | --- |
+| Newest published release | `2.9.0` | GitHub release `v2.9.0` and the one-line installer |
+| Source tree | `2.11.0-beta.1` | `rust/Cargo.toml` on `niki-agent`; **no GitHub pre-release tagged yet** |
+
+`2.10.0` and `2.11.0-beta.1` have no tagged GitHub release, so the installer
+and download links resolve `2.9.0` until a newer release is published. The
+`2.11.0-beta.1` source tree carries Niki Duo (`/goal` and the experimental
 `/duo` control surface), guarded Auto as the default approval mode, and the
-workspace review upgrades. Stable releases are always available; you do not
-have to run a beta to use Niki.
+workspace review upgrades. Build it from source to try those today:
+
+```bash
+git clone https://github.com/RavaniRoshan/niki.git
+cd niki/rust
+cargo build --release -p niki --bin niki
+./target/release/niki --version   # niki 2.11.0-beta.1
+```
+
+Requires Rust 1.89 or newer. See [Install](/getting-started/install) for the
+stable one-line installer and for placing a source build on `PATH`.
 
 ## Supported platforms
+
+The published `2.9.0` release ships four archives; the source build works on
+the same platforms with a Rust toolchain.
 
 | Platform | Artifact | How it is checked |
 | --- | --- | --- |
@@ -28,11 +49,12 @@ The macOS binaries are not notarized. A file fetched with `curl` carries no
 quarantine attribute; a browser download may need the Gatekeeper prompt or
 `xattr -d com.apple.quarantine`.
 
-## Install a beta
+## Installing a beta
 
-Pin the exact pre-release with `NIKI_VERSION` (no leading `v`). Beta tags are
-published as GitHub pre-releases; take the number from the tag you are testing,
-which the examples below show as `2.11.0-beta.1`.
+When a pre-release is tagged, pin its exact version with `NIKI_VERSION` (no
+leading `v`). The command below is the pattern; replace `2.11.0-beta.1` with
+the tag you are testing once that tag exists. Pinning matters: without it the
+installer resolves the newest stable release, never a pre-release.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
@@ -61,7 +83,8 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
 
 ## What to try
 
-- Install, run `niki`, and complete one turn with your own provider key.
+- Install `2.9.0` or build the source tree, run `niki`, and complete one turn
+  with your own provider key.
 - Ask it to edit two files and run a command; answer the approval card with
   `y` (once), `s` (session), and `d` (refuse) at different moments.
 - Run `niki doctor` and `niki --version`; both should agree with what you
@@ -78,18 +101,19 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
   even in YOLO mode.
 - Add a `[status_line]` program to `config.toml` and watch the footer take its
   first line; see the [status line](/status-line) page.
-- Start a goal with `/goal <outcome>` and criteria lines (`C1: …`); each turn
-  should end with an `unmet:` line and continue until the criteria hold.
-- Try `/duo <outcome>` with criteria to see the experimental warning and the
-  planner lane state machine; set `[duo].enabled = true` in `config.toml` to
-  start the live read-only planner worker. See [Niki Duo](/duo) for what is
-  wired in this beta.
+- In the source build, start a goal with `/goal <outcome>` and criteria lines
+  (`C1: …`); each turn should end with an `unmet:` line and continue until the
+  criteria hold.
+- In the source build, try `/duo <outcome>` with criteria to see the
+  experimental warning and the planner lane state machine; set
+  `[duo].enabled = true` in `config.toml` to start the live read-only planner
+  worker. See [Niki Duo](/duo) for what is wired.
 - Leave the approval mode on its default for a session and confirm Auto runs
   workspace edits and simple local `cargo` checks while anything else asks.
 
 ## Known gaps
 
-These are understood and not yet in a release:
+These are understood and not yet fixed in a release:
 
 - There is no OS sandbox by default. Approval modes decide what asks; they do
   not constrain what an approved command can do, so run Niki in a container or
@@ -103,7 +127,7 @@ These are understood and not yet in a release:
   declares its own access and is not covered.
 - Release archives are installed and proved with one headless loopback-provider
   smoke turn on every platform; the first live-provider turn on macOS Intel and
-  Windows still depends on beta feedback.
+  Windows still depends on field reports.
 - Niki Duo's live planner is opt-in: set `[duo].enabled = true` in
   `config.toml` to start the read-only planner worker beside the coder under
   the shared token ledger. Without it, `/duo` runs the goal in the coder lane
@@ -116,9 +140,9 @@ tracks the same list and moves items to "Shipped" as they land.
 ## Report a problem
 
 Use the [beta feedback form](https://github.com/RavaniRoshan/niki/issues/new?template=beta-feedback.yml).
-Include the beta version (`niki --version`), your platform, the approval mode
-you were in, and the smallest sequence that reproduces the problem. For
-anything with a security impact, use the
+Include the version (`niki --version`), your platform, the approval mode you
+were in, and the smallest sequence that reproduces the problem. For anything
+with a security impact, use the
 [private advisory form](https://github.com/RavaniRoshan/niki/security/advisories/new)
 instead.
 

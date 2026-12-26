@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, Download, Terminal } from 'lucide-react';
 import { BTN, CARD, CopyButton, isPrerelease } from '../../../shared';
-import { VERSION as FALLBACK_VERSION } from '../../../shared/version';
+import { PUBLISHED_VERSION, VERSION as SOURCE_VERSION } from '../../../shared/version';
 import { PageShell } from '../../../widgets/page-shell';
 import { INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from '../../../entities/niki';
 import { CHANGELOG } from '../../changelog/changelog.generated';
@@ -10,9 +10,15 @@ const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 const DOCS_URL = 'https://niki-docs.vercel.app';
 const RELEASES_URL = `${GITHUB_URL}/releases`;
 
-const latestRelease = CHANGELOG.find((release) => !release.unreleased);
-const VERSION = latestRelease?.version ?? FALLBACK_VERSION;
+// Download links resolve GitHub release tags, so they follow the newest
+// published release; the source tree may already carry an unreleased version.
+const latestRelease = CHANGELOG.find((release) => release.version === PUBLISHED_VERSION);
+const VERSION = PUBLISHED_VERSION;
 const RELEASED = latestRelease?.date ?? null;
+const SOURCE_IS_AHEAD = (SOURCE_VERSION as string) !== (VERSION as string);
+const STABLE_VERSION =
+  CHANGELOG.find((release) => !release.unreleased && !isPrerelease(release.version))?.version ??
+  VERSION;
 
 type PlatformId = 'linux' | 'macos-arm64' | 'macos-x64' | 'windows';
 
@@ -238,11 +244,19 @@ export function DownloadPage() {
           </a>
         </div>
 
+        {SOURCE_IS_AHEAD && (
+          <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-muted-foreground">
+            The source tree is on v{SOURCE_VERSION} (unreleased). These downloads and the one-line
+            installer resolve the newest published release, v{VERSION}; build v{SOURCE_VERSION} from
+            source for the newest changes.
+          </p>
+        )}
+
         {isPrerelease(VERSION) && (
           <p className="mt-3 max-w-[64ch] text-[12.5px] leading-relaxed text-muted-foreground">
             This is a pre-release, published as a GitHub pre-release. The newest stable release remains
-            v2.10.0; install without <code className="font-mono text-foreground">NIKI_VERSION</code> to stay
-            on it, or pin{' '}
+            v{STABLE_VERSION}; install without <code className="font-mono text-foreground">NIKI_VERSION</code>{' '}
+            to stay on it, or pin{' '}
             <code className="font-mono text-foreground">NIKI_VERSION={VERSION}</code> to try this beta.
           </p>
         )}
@@ -324,7 +338,14 @@ export function DownloadPage() {
                 The installer downloads the archive for this platform, verifies it against{' '}
                 <code className="font-mono text-foreground">SHA256SUMS</code>, and places{' '}
                 <code className="font-mono text-foreground">niki</code> under{' '}
-                <code className="font-mono text-foreground">~/.local/niki</code>. Pass{' '}
+                <code className="font-mono text-foreground">~/.local/niki/bin</code> (
+                <code className="font-mono text-foreground">%LOCALAPPDATA%\niki\bin</code> on Windows).
+                On Linux and macOS it prints the exact <code className="font-mono text-foreground">export PATH</code>{' '}
+                line to add; pass <code className="font-mono text-foreground">NIKI_SHELL=1</code> to append
+                it to <code className="font-mono text-foreground">~/.bashrc</code> and{' '}
+                <code className="font-mono text-foreground">~/.zshrc</code>. On Windows it adds the
+                directory to the current session&apos;s <code className="font-mono text-foreground">PATH</code>{' '}
+                and prints the permanent step. Set{' '}
                 <code className="font-mono text-foreground">NIKI_VERSION={VERSION}</code> before the command
                 to pin this release.
               </p>
@@ -374,7 +395,8 @@ export function DownloadPage() {
           <p className="mt-3 max-w-[56ch] text-[13.5px] leading-relaxed text-muted-foreground">
             Download <code className="font-mono text-foreground">SHA256SUMS</code> from the same release,
             then check the archive before unpacking it. A match proves the bytes are the ones the release
-            published; it does not prove who built them.
+            published; it does not prove who built them. Releases built by the current release workflow
+            also carry a verifiable build-provenance attestation; v2.9.0 predates it.
           </p>
           <div className="mt-4 grid gap-3 md:grid-cols-3">
             <div className="min-w-0 border border-grid bg-card/45 p-4">
@@ -461,18 +483,25 @@ export function DownloadPage() {
                   <CodeLine command={INSTALL_COMMAND} />
                 </div>
                 <p className="mt-2 text-[12px] text-muted-foreground">
-                  Re-running the installer replaces the binary in place and keeps{' '}
+                  Re-running the installer verifies the candidate and replaces the binary in place with
+                  one atomic rename, keeping the previous binary if anything fails; it keeps{' '}
                   <code className="font-mono text-foreground">~/.niki</code>.
                 </p>
               </div>
               <div>
                 <h3 className="font-tech text-[11px] uppercase tracking-[0.14em] text-foreground">Uninstall</h3>
                 <div className="mt-2">
-                  <CodeLine command="rm -rf ~/.local/niki" />
+                  <CodeLine command="rm -rf ~/.local/niki ~/.niki" />
                 </div>
                 <p className="mt-2 text-[12px] text-muted-foreground">
                   Configuration and sessions live in <code className="font-mono text-foreground">~/.niki</code>{' '}
-                  and are separate; remove that directory only when you want them gone.
+                  and are separate; remove that directory only when you want them gone. Also remove any{' '}
+                  <code className="font-mono text-foreground">~/.local/bin/niki</code> placed by hand and the
+                  added <code className="font-mono text-foreground">PATH</code> line from your shell
+                  profile. On Windows remove{' '}
+                  <code className="font-mono text-foreground">%LOCALAPPDATA%\niki</code> and{' '}
+                  <code className="font-mono text-foreground">%USERPROFILE%\.niki</code>, then the added
+                  user <code className="font-mono text-foreground">PATH</code> entry.
                 </p>
               </div>
               <div>
@@ -483,7 +512,7 @@ export function DownloadPage() {
                   <CodeLine command="cargo install --locked --path rust/crates/niki" />
                 </div>
                 <p className="mt-2 text-[12px] text-muted-foreground">
-                  Requires Rust 1.85 or newer. The workspace README covers the other crates.
+                  Requires Rust 1.89 or newer. The workspace README covers the other crates.
                 </p>
               </div>
               <div>
@@ -493,7 +522,8 @@ export function DownloadPage() {
                 <ul className="mt-2 space-y-1 text-[12px] text-muted-foreground">
                   <li>
                     <span className="text-foreground">command not found</span> — add{' '}
-                    <code className="font-mono">~/.local/niki/bin</code> to <code className="font-mono">PATH</code>.
+                    <code className="font-mono">~/.local/niki/bin</code> to <code className="font-mono">PATH</code>{' '}
+                    (<code className="font-mono">%LOCALAPPDATA%\niki\bin</code> on Windows).
                   </li>
                   <li>
                     <span className="text-foreground">macOS blocks the binary</span> — a browser download is

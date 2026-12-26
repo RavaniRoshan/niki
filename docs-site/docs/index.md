@@ -52,13 +52,18 @@ detects your platform, gives the one-line installer, and lists every archive and
 its checksum. To verify an archive by hand:
 
 ```bash
-VERSION=2.11.0-beta.1
+VERSION=2.9.0
 curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
 tar -xzf "niki-${VERSION}-linux-x86_64.tar.gz"
-bash "niki-${VERSION}-linux-x86_64/install.sh"
+install -m 755 "niki-${VERSION}-linux-x86_64/niki" "$HOME/.local/bin/niki"
 ```
+
+`SHA256SUMS` covers every archive in the release and proves the bytes match
+that release. The source tree is on `2.11.0-beta.1`, which has no tagged
+release yet; build it from source (see [Beta builds](/beta)) to try the newest
+changes.
 
 macOS publishes `niki-<version>-macos-aarch64.tar.gz` and
 `niki-<version>-macos-x86_64.tar.gz`; the installer chooses by `uname -m`.
@@ -95,9 +100,10 @@ a container or under a dedicated user account when you need a hard boundary.
 and [Beta builds](/beta) lists the known gaps.
 
 The Duo control surface, the read-only planner worker and the optional decision
-router are in this beta. The live planner is opt-in via `[duo].enabled = true`;
-without it `/duo` runs the goal in the coder lane alone. [Niki Duo](/duo) lists
-exactly what is wired today.
+router are in the `2.11.0-beta.1` source tree, which has no tagged release yet.
+The live planner is opt-in via `[duo].enabled = true`; without it `/duo` runs
+the goal in the coder lane alone. [Niki Duo](/duo) lists exactly what is wired
+today.
 
 ## Documentation
 

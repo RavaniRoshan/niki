@@ -29,9 +29,12 @@ Reporters are credited in the advisory unless they ask not to be.
 
 | Version | Supported |
 | --- | --- |
-| 2.10.x | Yes |
-| 2.9.x | Security fixes only |
+| 2.9.x (newest published release: 2.9.0) | Yes |
+| 2.10.x, 2.11.x | No release published; unsupported builds |
 | < 2.9 | No |
+
+The source tree is on `2.11.0-beta.1`, which has no tagged GitHub release yet.
+Security fixes target the published release until a newer version is tagged.
 
 ## What the agent can do
 
@@ -99,7 +102,7 @@ mode.
 | MCP servers you configure | They run as you, with your filesystem and network access. |
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
 | Skills | Instruction files the model reads. A skill cannot execute code by itself, but it can direct the model to call a tool, and those calls meet the same policy gate. |
-| Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. Each archive also carries a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. |
+| Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. That checksum is integrity evidence from the same release, not independent publisher identity. Releases built by the current release workflow also carry a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. `v2.9.0` was published before attestation was added and has none. |
 | Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. Provider keys stay out of child environments: every process Niki starts — shell tool, hooks, the `!` shell, the status line, the editor, MCP servers, the preview browser — is stripped of credential-shaped variables unless `[execution].env_keep` names one on purpose. Diagnostics print the names of credential variables, never their values. |
 | Network | Outbound requests go to the provider endpoint and the MCP endpoints you configure; to the page a `web_fetch` or `web_search` call names, after you approve it; to GitHub's release API when you run `niki update` or `/update`; and to the local page `/preview` opens. This build makes no automatic update check, telemetry request, pricing refresh, or remote-configuration fetch. |
 | Session data | `sessions.db` holds prompts, answers and tool output under `~/.niki` (or `NIKI_HOME`). Protect that directory like any other transcript. |
@@ -141,8 +144,13 @@ mode.
 ```bash
 niki --version                       # confirm the version you run
 niki --mode manual                   # ask before every non-allow-listed command
-niki --allow 'git*,cargo*'           # a narrow shell allow-list
+niki --allow 'cargo test --workspace --locked'   # approve one exact reviewed command
 ```
+
+`--allow` takes a comma-separated list. An entry without `*` matches that exact
+command only; an entry ending in `*` matches any single command starting with
+that prefix at a word boundary (for example `git*` approves every `git`
+subcommand). Prefer exact entries for the commands you actually reviewed.
 
 The default is guarded Auto. Keep `[permissions].mode = "manual"` in
 `config.toml` (or a workspace `.niki/permissions.toml`) when every session on
