@@ -29,6 +29,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(3);
 const LOCK_STALE: Duration = Duration::from_secs(5);
 /// How often a waiting writer retries the lock.
 const LOCK_POLL: Duration = Duration::from_millis(10);
+/// How long a writer keeps retrying Windows sharing errors (a file name that
+/// is still delete-pending or a destination another handle has open).
+const TRANSIENT_WAIT: Duration = Duration::from_millis(500);
 /// Temporary files older than this are leftovers from an interrupted write.
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
 /// Distinguishes concurrent temporary files created by one process.
@@ -120,10 +123,12 @@ impl Lock {
         ensure_parent(target)?;
         let path = sibling(target, ".lock")?;
         let deadline = Instant::now() + LOCK_WAIT;
+        let mut transient_since: Option<Instant> = None;
         loop {
             match open_private_new(&path) {
                 Ok(_) => return Ok(Self { path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    transient_since = None;
                     if is_stale_lock(&path) {
                         let _ = fs::remove_file(&path);
                         continue;
@@ -139,6 +144,13 @@ impl Lock {
                     }
                     std::thread::sleep(LOCK_POLL);
                 }
+                Err(error) if is_transient_sharing_error(&error) => {
+                    let started = *transient_since.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= TRANSIENT_WAIT {
+                        return Err(error);
+                    }
+                    std::thread::sleep(LOCK_POLL);
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -147,7 +159,36 @@ impl Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        remove_lock(&self.path);
+    }
+}
+
+/// Delete the lock file, retrying the short sharing errors Windows reports
+/// while a competing writer is probing the same name.
+fn remove_lock(path: &Path) {
+    let deadline = Instant::now() + TRANSIENT_WAIT;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(error) if is_transient_sharing_error(&error) && Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Windows reports access-denied or sharing-violation while a file name is
+/// delete-pending or a destination has an open handle; both clear on their own.
+fn is_transient_sharing_error(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
     }
 }
 
@@ -240,7 +281,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
             file.sync_all()?;
             drop(file);
             seal_private(&temporary)?;
-            fs::rename(&temporary, path)?;
+            replace_file(&temporary, path)?;
             // Make the rename durable where the platform supports syncing a
             // directory; a failure here does not undo the write.
             if let Ok(dir) = fs::File::open(directory) {
@@ -257,6 +298,21 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         cleanup_stale_temps(path);
     }
     result
+}
+
+/// Rename over the destination, retrying the transient sharing errors Windows
+/// reports while another handle has the target open.
+fn replace_file(temporary: &Path, path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + TRANSIENT_WAIT;
+    loop {
+        match fs::rename(temporary, path) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_sharing_error(&error) && Instant::now() < deadline => {
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn create_temporary(path: &Path) -> io::Result<(PathBuf, fs::File)> {
@@ -619,6 +675,67 @@ mod tests {
         assert!(leftovers(directory.path()).is_empty());
         #[cfg(unix)]
         assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[test]
+    fn repeated_concurrent_rounds_never_lose_a_provider() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let directory = tempdir();
+        let path = directory.path().join("credentials.toml");
+        let rounds = 4u32;
+        let writers = 8u32;
+        for round in 0..rounds {
+            let barrier = Arc::new(Barrier::new(writers as usize + 1));
+            let stop = Arc::new(AtomicBool::new(false));
+            let reader = {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    while !stop.load(Ordering::Relaxed) {
+                        let seen = load(&path);
+                        assert!(
+                            seen.values().all(|value| value.starts_with("key-")),
+                            "a reader saw a partial file: {seen:?}"
+                        );
+                    }
+                })
+            };
+            let handles: Vec<_> = (0..writers)
+                .map(|index| {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        set(
+                            &path,
+                            &format!("round{round}_provider{index}"),
+                            &format!("key-{round}-{index}"),
+                        )
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().expect("thread").expect("set");
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().expect("reader");
+        }
+        let keys = load(&path);
+        for round in 0..rounds {
+            for index in 0..writers {
+                assert_eq!(
+                    keys.get(&format!("round{round}_provider{index}"))
+                        .map(String::as_str),
+                    Some(format!("key-{round}-{index}").as_str()),
+                    "{keys:?}"
+                );
+            }
+        }
+        assert!(leftovers(directory.path()).is_empty());
     }
 
     #[test]
