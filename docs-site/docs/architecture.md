@@ -231,4 +231,4 @@ root is the current directory unless `--root` names another one.
 
 ---
 
-Source: [`docs/niki/ARCHITECTURE.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/ARCHITECTURE.md) in the Niki Agent repository.
+Source: [`docs/niki/ARCHITECTURE.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/ARCHITECTURE.md) in the Niki Agent repository.

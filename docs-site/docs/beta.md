@@ -35,7 +35,7 @@ published as GitHub pre-releases; take the number from the tag you are testing,
 which the examples below show as `2.11.0-beta.1`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh \
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
   | NIKI_VERSION=2.11.0-beta.1 bash
 ```
 
@@ -43,7 +43,7 @@ On Windows, pass the same value to the PowerShell installer:
 
 ```powershell
 $env:NIKI_VERSION = "2.11.0-beta.1"
-irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
 The installer verifies the archive against that release's `SHA256SUMS` before
@@ -53,7 +53,7 @@ configuration, sessions, and skills in `~/.niki` are untouched.
 To go back to the newest stable release, install without `NIKI_VERSION`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 A downgrade keeps `~/.niki`, so a session written by a newer build remains on
@@ -110,16 +110,16 @@ These are understood and not yet in a release:
   alone and the warning says so. The optional `[duo.decision]` router is off
   by default and needs a validated model reference. See [Niki Duo](/duo).
 
-The public [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114)
+The public [roadmap issue](https://github.com/RavaniRoshan/niki/issues/114)
 tracks the same list and moves items to "Shipped" as they land.
 
 ## Report a problem
 
-Use the [beta feedback form](https://github.com/RavaniRoshan/niki-agent/issues/new?template=beta-feedback.yml).
+Use the [beta feedback form](https://github.com/RavaniRoshan/niki/issues/new?template=beta-feedback.yml).
 Include the beta version (`niki --version`), your platform, the approval mode
 you were in, and the smallest sequence that reproduces the problem. For
 anything with a security impact, use the
-[private advisory form](https://github.com/RavaniRoshan/niki-agent/security/advisories/new)
+[private advisory form](https://github.com/RavaniRoshan/niki/security/advisories/new)
 instead.
 
 Niki sends no telemetry and makes no automatic update check. Network requests

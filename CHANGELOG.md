@@ -617,7 +617,7 @@ The product is a single Rust binary, distributed as one archive per platform.
 ### Security
 
 - Every release archive carries a signed build-provenance attestation;
-  `gh attestation verify <archive> -R RavaniRoshan/niki-agent` checks it. The
+  `gh attestation verify <archive> -R RavaniRoshan/niki` checks it. The
   release workflow runs the Rust gate at the tagged commit before it builds,
   and pins every action it uses to a commit.
 - CI checks dependency licences, sources and bans with `cargo deny`, reports
@@ -838,7 +838,7 @@ The product is a single Rust binary, distributed as one archive per platform.
   turn waits for an answer. It is cleared when the app leaves.
 - `[ui].motion` and the named switches `[ui].welcome`, `.progress`, `.shimmer`
   and `.title`, so animation is a setting rather than a mood.
-- [`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/UI.md),
+- [`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/UI.md),
   the interface contract: regions, glyphs, the motion schedule, and the
   settings.
 
@@ -1031,20 +1031,20 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Install-time dependencies beyond the binary itself. Existing `~/.niki`
   configuration, sessions, and skills are kept.
 
-[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.11.0-beta.1...HEAD
-[2.11.0-beta.1]: https://github.com/RavaniRoshan/niki-agent/compare/v2.10.0...v2.11.0-beta.1
-[2.10.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.9.0...v2.10.0
-[2.9.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.8.0...v2.9.0
-[2.8.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.7.0...v2.8.0
-[2.7.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.6.0...v2.7.0
-[2.6.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.5.0...v2.6.0
-[2.5.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.4.0...v2.5.0
-[2.4.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.3.0...v2.4.0
-[2.3.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.2.0...v2.3.0
-[2.2.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.1.4...v2.2.0
-[2.1.4]: https://github.com/RavaniRoshan/niki-agent/compare/v2.1.3...v2.1.4
-[2.1.3]: https://github.com/RavaniRoshan/niki-agent/compare/v2.1.2...v2.1.3
-[2.1.2]: https://github.com/RavaniRoshan/niki-agent/compare/v2.1.1...v2.1.2
-[2.1.1]: https://github.com/RavaniRoshan/niki-agent/compare/v2.1.0...v2.1.1
-[2.1.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.0.0...v2.1.0
-[2.0.0]: https://github.com/RavaniRoshan/niki-agent/releases/tag/v2.0.0
+[Unreleased]: https://github.com/RavaniRoshan/niki/compare/v2.11.0-beta.1...HEAD
+[2.11.0-beta.1]: https://github.com/RavaniRoshan/niki/compare/v2.10.0...v2.11.0-beta.1
+[2.10.0]: https://github.com/RavaniRoshan/niki/compare/v2.9.0...v2.10.0
+[2.9.0]: https://github.com/RavaniRoshan/niki/compare/v2.8.0...v2.9.0
+[2.8.0]: https://github.com/RavaniRoshan/niki/compare/v2.7.0...v2.8.0
+[2.7.0]: https://github.com/RavaniRoshan/niki/compare/v2.6.0...v2.7.0
+[2.6.0]: https://github.com/RavaniRoshan/niki/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/RavaniRoshan/niki/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/RavaniRoshan/niki/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/RavaniRoshan/niki/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/RavaniRoshan/niki/compare/v2.1.4...v2.2.0
+[2.1.4]: https://github.com/RavaniRoshan/niki/compare/v2.1.3...v2.1.4
+[2.1.3]: https://github.com/RavaniRoshan/niki/compare/v2.1.2...v2.1.3
+[2.1.2]: https://github.com/RavaniRoshan/niki/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/RavaniRoshan/niki/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/RavaniRoshan/niki/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/RavaniRoshan/niki/releases/tag/v2.0.0

@@ -33,7 +33,7 @@ you get back, as the composer's assessment asks):**
 
 - Website: https://niki-site.vercel.app
 - Docs: https://niki-docs.vercel.app
-- GitHub: https://github.com/RavaniRoshan/niki-agent
+- GitHub: https://github.com/RavaniRoshan/niki
 - Download: https://niki-site.vercel.app/download
 - Changelog: https://niki-site.vercel.app/changelog
 
@@ -81,13 +81,13 @@ only because the listing shows them until the release ships.
 > Install (Linux, WSL, macOS):
 >
 > ```
-> curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 > ```
 >
 > Windows:
 >
 > ```
-> irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+> irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 > ```
 >
 > Then run `niki` and press `F4` for the change view. Free ways to try it: a
@@ -97,7 +97,7 @@ only because the listing shows them until the release ships.
 >
 > Docs: https://niki-docs.vercel.app. Known gaps and how to report something:
 > https://niki-docs.vercel.app/beta. MIT licensed:
-> https://github.com/RavaniRoshan/niki-agent
+> https://github.com/RavaniRoshan/niki
 
 ## FAQ
 
@@ -223,7 +223,7 @@ The tools, in order:
 | Step | Tool | What it does |
 | --- | --- | --- |
 | 1 | `get_launch_context` | Composer limits, whether the date is free, and the account's eligibility. |
-| 2 | `start_launch` | Creates the private draft for `https://github.com/RavaniRoshan/niki-agent` (a new product). |
+| 2 | `start_launch` | Creates the private draft for `https://github.com/RavaniRoshan/niki` (a new product). |
 | 3 | `update_launch` | Fills tagline, description, topics, links, and makers from this file. |
 | 4 | `prepare_launch_asset` | Stages the thumbnail and gallery from a public URL, then attaches them by asset id. |
 | 5 | `submit_launch` | Schedules the draft for its launch date. Two calls: the first returns a preview and a token, the second submits it. |
@@ -252,7 +252,7 @@ empty draft is fine and can be filled later. `prepare_launch_asset` stages an
 image two ways: from a public URL such as
 
 ```
-https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/launch/gallery/01-hero.png
+https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/launch/gallery/01-hero.png
 ```
 
 or, called without `source_url`, it returns a one-asset upload ticket and the

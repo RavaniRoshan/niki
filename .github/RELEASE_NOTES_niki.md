@@ -17,13 +17,13 @@ listed under **What changed** below.
 **Linux, macOS, and WSL**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
 Both verify the archive against the release's `SHA256SUMS`, install one
@@ -146,7 +146,7 @@ one sentence.
 Linux sandbox hides API keys and credential files from commands, a Windows
 allow-list rule can no longer be chained through `cmd.exe`, and every archive
 carries a signed build-provenance attestation:
-`gh attestation verify <archive> -R RavaniRoshan/niki-agent`.
+`gh attestation verify <archive> -R RavaniRoshan/niki`.
 
 ## What changed in 2.9.0
 
@@ -322,7 +322,7 @@ now wraps at word boundaries. `--root .` printed as a literal `.`; the workspace
 root is resolved at start-up.
 
 Older releases are recorded in
-[`CHANGELOG.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/CHANGELOG.md).
+[`CHANGELOG.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/CHANGELOG.md).
 This page keeps the two most recent.
 
 ## What makes it different
@@ -390,4 +390,4 @@ Remove the `PATH` line from your shell profile if you added one.
 Niki Agent is an independent implementation. The binary links third-party Rust
 crates, each under its own licence, with the exact versions recorded in
 `Cargo.lock`. The MIT licence at the repository root applies to Niki Agent; see
-[`NOTICE`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/NOTICE).
+[`NOTICE`](https://github.com/RavaniRoshan/niki/blob/niki-agent/NOTICE).

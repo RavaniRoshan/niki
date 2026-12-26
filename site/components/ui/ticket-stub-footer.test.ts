@@ -101,7 +101,7 @@ test('coverage, dotRadius, project, meridianPath, fitWord, and nextTick return v
 test('safeHref permits safe relative anchors and http(s) URLs while blocking unsafe protocols', () => {
   assert.equal(safeHref('#hero'), '#hero');
   assert.equal(safeHref('/docs'), '/docs');
-  assert.equal(safeHref('https://github.com/RavaniRoshan/niki-agent'), 'https://github.com/RavaniRoshan/niki-agent');
+  assert.equal(safeHref('https://github.com/RavaniRoshan/niki'), 'https://github.com/RavaniRoshan/niki');
   assert.equal(safeHref('javascript:alert(1)'), '#');
   assert.equal(safeHref('data:text/html,<script>alert(1)</script>'), '#');
   assert.equal(safeHref('vbscript:msgbox(1)'), '#');

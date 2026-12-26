@@ -53,8 +53,8 @@ its checksum. To verify an archive by hand:
 
 ```bash
 VERSION=2.11.0-beta.1
-curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
-curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
+curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
+curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
 tar -xzf "niki-${VERSION}-linux-x86_64.tar.gz"
 bash "niki-${VERSION}-linux-x86_64/install.sh"
@@ -117,4 +117,4 @@ exactly what is wired today.
 
 The marketing site is at [niki-site.vercel.app](https://niki-site.vercel.app),
 and the repository is
-[github.com/RavaniRoshan/niki-agent](https://github.com/RavaniRoshan/niki-agent).
+[github.com/RavaniRoshan/niki](https://github.com/RavaniRoshan/niki).

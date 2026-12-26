@@ -16,7 +16,7 @@
 # GitHub's attestation service), so a download can be checked against the
 # workflow run that built it:
 #
-#   gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki-agent
+#   gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki
 #
 # Nothing is built until the Rust gate (fmt, clippy, tests) passes at the
 # tagged commit, so a tag pushed before CI finished cannot publish a release.

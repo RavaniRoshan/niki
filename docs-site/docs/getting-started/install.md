@@ -15,8 +15,8 @@ yourself.
 
 ```bash
 VERSION=2.11.0-beta.1
-curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
-curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
+curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
+curl -fLO "https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
 tar -xzf "niki-${VERSION}-linux-x86_64.tar.gz"
 ```
@@ -26,7 +26,7 @@ With the GitHub CLI you can also check that the archive was built by this
 repository's release workflow:
 
 ```bash
-gh attestation verify "niki-${VERSION}-linux-x86_64.tar.gz" -R RavaniRoshan/niki-agent
+gh attestation verify "niki-${VERSION}-linux-x86_64.tar.gz" -R RavaniRoshan/niki
 ```
 
 Then run the installer from the unpacked directory:
@@ -55,8 +55,8 @@ against a live provider still depends on beta feedback. Verify it against
 
 ```powershell
 $Version = "2.11.0-beta.1"
-Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/niki-$Version-windows-x86_64.zip" -OutFile "niki-$Version-windows-x86_64.zip"
-Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/SHA256SUMS" -OutFile "SHA256SUMS"
+Invoke-WebRequest "https://github.com/RavaniRoshan/niki/releases/download/v$Version/niki-$Version-windows-x86_64.zip" -OutFile "niki-$Version-windows-x86_64.zip"
+Invoke-WebRequest "https://github.com/RavaniRoshan/niki/releases/download/v$Version/SHA256SUMS" -OutFile "SHA256SUMS"
 Get-FileHash "niki-$Version-windows-x86_64.zip" -Algorithm SHA256   # compare with SHA256SUMS
 Expand-Archive "niki-$Version-windows-x86_64.zip"
 ```
@@ -68,7 +68,7 @@ The release publishes `niki-<version>-macos-aarch64.tar.gz` and
 `uname -m`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 The archives are not notarized. A file downloaded by `curl` carries no
@@ -78,8 +78,8 @@ quarantine attribute, so it runs directly; a browser download may need
 Building from source works the same way as on Linux:
 
 ```bash
-git clone https://github.com/RavaniRoshan/niki-agent.git
-cd niki-agent/rust
+git clone https://github.com/RavaniRoshan/niki.git
+cd niki/rust
 cargo build --release -p niki --bin niki
 install -m 755 target/release/niki "$HOME/.local/bin/niki"
 ```
@@ -128,8 +128,8 @@ rm -rf "${NIKI_HOME:-$HOME/.niki}"           # configuration, skills, hooks, ses
 Requires Rust 1.89 or newer. All commands run from `rust/`:
 
 ```bash
-git clone https://github.com/RavaniRoshan/niki-agent.git
-cd niki-agent/rust
+git clone https://github.com/RavaniRoshan/niki.git
+cd niki/rust
 cargo build --release -p niki --bin niki
 cargo test --workspace
 ```

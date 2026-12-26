@@ -5,14 +5,14 @@ contact_links:
     url: https://niki-docs.vercel.app
     about: Install, first turn, providers, keymap, security
   - name: 📖 README
-    url: https://github.com/RavaniRoshan/niki-agent#readme
+    url: https://github.com/RavaniRoshan/niki#readme
     about: Install, run, providers, and the Rust client
   - name: 🧪 Beta builds
     url: https://niki-docs.vercel.app/beta
     about: Supported platforms, how to install a pre-release, and the known gaps
   - name: 💬 Questions and ideas
-    url: https://github.com/RavaniRoshan/niki-agent/discussions
+    url: https://github.com/RavaniRoshan/niki/discussions
     about: Ask a question or share what you are building
   - name: 🔐 Report a security issue
-    url: https://github.com/RavaniRoshan/niki-agent/security/advisories/new
+    url: https://github.com/RavaniRoshan/niki/security/advisories/new
     about: Report a vulnerability privately

@@ -4,7 +4,7 @@ import { BTN, CARD, isPrerelease } from '../../../shared';
 import { PageShell } from '../../../widgets/page-shell';
 import { CHANGELOG, ChangelogRelease } from '../changelog.generated';
 
-const GITHUB_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 
 export function versionAnchor(version: string): string {
   return `v${version.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase()}`;

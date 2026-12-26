@@ -8,7 +8,7 @@ See every change it makes, hunk by hunk, while it works.
 Point at a line and redirect it mid-turn. Undo a turn in one command.
 One native binary, eleven providers, sessions on your disk.
 
-[![Release](https://img.shields.io/badge/release-v2.11.0--beta.1-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki-agent/releases)
+[![Release](https://img.shields.io/badge/release-v2.11.0--beta.1-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki/releases)
 [![Rust](https://img.shields.io/badge/rust-2024-b7410e?style=flat-square)](rust/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-silver?style=flat-square)](LICENSE)
 
@@ -54,7 +54,7 @@ No account, no telemetry, no subscription. You bring a key for the model you
 already pay for, or point Niki at a local daemon.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 niki
 ```
 
@@ -137,13 +137,13 @@ what a long session actually costs you: attention, trust, and startup time.
 **Linux, WSL, and macOS**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 **Windows**
 
 ```powershell
-irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
 The installer picks the archive for your platform, verifies it against the
@@ -161,8 +161,8 @@ Requires a 64-bit Linux, macOS (Apple silicon or Intel), or Windows machine.
 Building from source needs Rust 1.89 or newer:
 
 ```bash
-git clone https://github.com/RavaniRoshan/niki-agent.git
-cd niki-agent/rust
+git clone https://github.com/RavaniRoshan/niki.git
+cd niki/rust
 cargo build --release -p niki --bin niki
 ```
 
@@ -268,14 +268,14 @@ guarded Auto and the workspace review upgrades; the newest stable release
 remains 2.10.0. Pin a beta by its version (no leading `v`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh \
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
   | NIKI_VERSION=2.11.0-beta.1 bash
 ```
 
 Known gaps, the support matrix, and how to report a problem are on the
 [beta page](https://niki-docs.vercel.app/beta). Feedback belongs in the
-[beta feedback issue form](https://github.com/RavaniRoshan/niki-agent/issues/new?template=beta-feedback.yml);
-the [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114) lists
+[beta feedback issue form](https://github.com/RavaniRoshan/niki/issues/new?template=beta-feedback.yml);
+the [roadmap issue](https://github.com/RavaniRoshan/niki/issues/114) lists
 what is shipped and what is next. Every release is written up on the
 [changelog page](https://niki-site.vercel.app/changelog) and in
 [`CHANGELOG.md`](CHANGELOG.md).

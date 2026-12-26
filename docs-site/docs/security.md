@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 56c8f2be4fba7dc67d87313b45d434d3ca33b96ca925f68ea48e7c492e540d2c
+  source-sha256: 096602eade343468f4ec614c40caee4e22fa71ebc2061ea4884911feaa192a7a
 -->
 # Security policy
 
@@ -13,7 +13,7 @@ binary actually does, including the gaps.
 
 Do not open a public issue. Use GitHub's private reporting flow:
 
-**https://github.com/RavaniRoshan/niki-agent/security/advisories/new**
+**https://github.com/RavaniRoshan/niki/security/advisories/new**
 
 Include the version (`niki --version`), your platform, the smallest reproduction
 you have, and what an attacker gains. If you cannot use GitHub, open a minimal
@@ -104,7 +104,7 @@ mode.
 | MCP servers you configure | They run as you, with your filesystem and network access. |
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
 | Skills | Instruction files the model reads. A skill cannot execute code by itself, but it can direct the model to call a tool, and those calls meet the same policy gate. |
-| Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. Each archive also carries a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki-agent` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. |
+| Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. Each archive also carries a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. |
 | Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. Provider keys stay out of child environments: every process Niki starts — shell tool, hooks, the `!` shell, the status line, the editor, MCP servers, the preview browser — is stripped of credential-shaped variables unless `[execution].env_keep` names one on purpose. Diagnostics print the names of credential variables, never their values. |
 | Network | Outbound requests go to the provider endpoint and the MCP endpoints you configure; to the page a `web_fetch` or `web_search` call names, after you approve it; to GitHub's release API when you run `niki update` or `/update`; and to the local page `/preview` opens. This build makes no automatic update check, telemetry request, pricing refresh, or remote-configuration fetch. |
 | Session data | `sessions.db` holds prompts, answers and tool output under `~/.niki` (or `NIKI_HOME`). Protect that directory like any other transcript. |
@@ -165,4 +165,4 @@ the machine or in a repository should stay stricter.
 
 ---
 
-Source: [`SECURITY.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/SECURITY.md) in the Niki Agent repository.
+Source: [`SECURITY.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/SECURITY.md) in the Niki Agent repository.

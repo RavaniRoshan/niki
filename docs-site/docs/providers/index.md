@@ -191,4 +191,4 @@ the same error.
 
 ---
 
-Source: [`docs/niki/PROVIDERS.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/PROVIDERS.md) in the Niki Agent repository.
+Source: [`docs/niki/PROVIDERS.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/PROVIDERS.md) in the Niki Agent repository.

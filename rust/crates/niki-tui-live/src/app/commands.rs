@@ -412,13 +412,13 @@ impl App {
             }
             SlashCommand::Docs => {
                 self.transcript.push_notice(
-                    "documentation: https://github.com/RavaniRoshan/niki-agent/tree/niki-agent/docs/niki",
+                    "documentation: https://github.com/RavaniRoshan/niki/tree/niki-agent/docs/niki",
                 );
                 None
             }
             SlashCommand::Feedback => {
                 self.transcript
-                    .push_notice("issues: https://github.com/RavaniRoshan/niki-agent/issues");
+                    .push_notice("issues: https://github.com/RavaniRoshan/niki/issues");
                 None
             }
             SlashCommand::Takes(argument) => {

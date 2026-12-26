@@ -6,7 +6,7 @@ import { PageShell } from '../../../widgets/page-shell';
 import { INSTALL_COMMAND, WINDOWS_INSTALL_COMMAND } from '../../../entities/niki';
 import { CHANGELOG } from '../../changelog/changelog.generated';
 
-const GITHUB_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 const DOCS_URL = 'https://niki-docs.vercel.app';
 const RELEASES_URL = `${GITHUB_URL}/releases`;
 

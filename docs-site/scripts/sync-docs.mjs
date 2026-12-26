@@ -35,11 +35,11 @@ const MIRRORS = [
 const LINK_REWRITES = [
   [
     '](../../NOTICE)',
-    '](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/NOTICE)',
+    '](https://github.com/RavaniRoshan/niki/blob/niki-agent/NOTICE)',
   ],
 ]
 
-const projectUrl = 'https://github.com/RavaniRoshan/niki-agent'
+const projectUrl = 'https://github.com/RavaniRoshan/niki'
 
 function render(source, body) {
   const digest = createHash('sha256').update(body).digest('hex')

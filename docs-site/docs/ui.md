@@ -792,4 +792,4 @@ orient someone in the window. It may not decorate the thing they are reading.
 
 ---
 
-Source: [`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/UI.md) in the Niki Agent repository.
+Source: [`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/UI.md) in the Niki Agent repository.

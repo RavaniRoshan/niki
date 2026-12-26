@@ -77,11 +77,11 @@ browser download can trip Gatekeeper, so the one-liner is the supported path.
 Linux, macOS, WSL, and Windows:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
 The installer downloads the archive for the host (`linux-x86_64`,
@@ -92,7 +92,7 @@ The installer downloads the archive for the host (`linux-x86_64`,
 To check where an archive came from, with the GitHub CLI:
 
 ```bash
-gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki-agent
+gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki
 ```
 
 It succeeds only for an archive this repository's release workflow built.

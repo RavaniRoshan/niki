@@ -21,10 +21,10 @@ import { ReleaseCampaignStage } from '../../../widgets/release-campaign/ui/Relea
 import { PageShell } from '../../../widgets/page-shell';
 
 const DOCS_URL = 'https://niki-docs.vercel.app';
-const GITHUB_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 const RELEASE_NOTES_URL = '/changelog#v2-11-0-beta-1';
 
-const INSTALL_BETA = `curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | NIKI_VERSION=${VERSION} bash`;
+const INSTALL_BETA = `curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | NIKI_VERSION=${VERSION} bash`;
 
 const HERO_FACTS = [
   {
