@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 7d872ebc45acd187e5217f85d0e541b3a0f691e2ea458621a21c81a44390eb46
+  source-sha256: d054dd70d40cb79e24319b9f1c9e53c2d2ae211f12bccabb9b329952a023d807
 -->
 # Changelog
 
@@ -153,6 +153,14 @@ The product is a single Rust binary, distributed as one archive per platform.
   `/connect` during a session is registered for redaction immediately. The
   `git` and browser-probe children that previously inherited the full
   environment now strip credential-shaped variables like every other child.
+- Child processes strip a wider set of credential-shaped environment names:
+  in addition to `*_API_KEY`, `*_TOKEN` and `*_SECRET`, names ending in
+  `*_KEY`, `*_KEY_ID`, `*_PASSWORD`, `*_PASSWD`, `*_CREDENTIAL` or
+  `*_CREDENTIALS` are removed (ASCII case-insensitive), so variables such as
+  `AWS_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` and `DB_PASSWORD` no longer
+  reach shells, hooks, MCP servers or other children. The same names are
+  registered for output redaction. `[execution].env_keep` still forwards an
+  exact name on purpose.
 
 ## [2.11.0-beta.1] - 2026-12-16
 
