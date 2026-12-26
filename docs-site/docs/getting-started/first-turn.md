@@ -38,10 +38,11 @@ niki
 
 The session starts in the current directory, or in `--root <PATH>`. Type a
 request and press <kbd>Enter</kbd>. Niki reads the repository and proposes tool
-calls. New sessions start in guarded Auto: workspace file edits and simple
-classified local `cargo` checks run, while anything else — a shell command
-that is not on the allow-list, a write outside the workspace, a network fetch
-— asks first. Pass `--mode manual` to ask before every gated action, or see
+calls. New sessions start in guarded Auto: workspace file edits and — in a
+trusted workspace or under the restricted sandbox — simple classified local
+`cargo` checks run, while anything else — a shell command that is not on the
+allow-list, a write outside the workspace, a network fetch, or a local check
+in an untrusted host workspace — asks first. Pass `--mode manual` to ask before every gated action, or see
 [Permissions](/permissions) for the exact gate and the policy caps.
 
 While a turn runs, the busy row above the composer carries a phased star, a

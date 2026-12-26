@@ -29,7 +29,7 @@ features:
   - title: Your files, your machine
     details: Configuration, skills, hooks and the SQLite session store live under ~/.niki. NIKI_HOME moves the whole tree. No account, no cloud sync, and no telemetry.
   - title: A real approval gate
-    details: Manual, Auto and YOLO modes, a shell allow-list, a workspace path boundary that refuses a path outside the root, and guarded Auto as the default — workspace edits and simple classified local `cargo` checks run, everything else asks.
+    details: Manual, Auto and YOLO modes, a shell allow-list, a workspace path boundary that refuses a path outside the root, and guarded Auto as the default — workspace edits and, in a trusted workspace or under the restricted sandbox, simple classified local `cargo` checks run, everything else asks.
   - title: Niki Duo (beta)
     details: A goal that finishes itself with `/goal`, plus the experimental `/duo` pair — a read-only planner lane, classified decisions and an optional tool-free decision model — behind a visible token allowance.
   - title: Headless or editor-driven
@@ -92,8 +92,9 @@ niki
 
 There is no OS sandbox by default and no general model classifier. Approval
 modes decide what asks: Manual asks for every gated action, Auto runs what the
-allow-list matches, writes inside the workspace and simple classified local
-`cargo` checks, and YOLO runs everything the policy allows. `--sandbox
+allow-list matches, writes inside the workspace and — when the workspace is
+trusted or the restricted sandbox is active — simple classified local `cargo`
+checks, and YOLO runs everything the policy allows. `--sandbox
 restricted` puts the `shell` tool inside a Linux bubblewrap sandbox. Run Niki in
 a container or under a dedicated user account when you need a hard boundary.
 [Permissions](/permissions) and [Security](/security) describe the exact gate,

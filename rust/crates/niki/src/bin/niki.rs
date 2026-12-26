@@ -966,11 +966,14 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         hooks: Arc::clone(&hooks),
         cancel: cancel.clone(),
     };
+    let gate_root = ctx.root.clone();
+    let gate_sandbox = ctx.sandbox;
     let subagent = delegation.tool(&ctx, mcp_tools.clone());
     let notify = notifier(config);
     let mut agent = Agent::new(provider, ctx, settings)
         .with_registry(tool_registry(&mcp_tools.snapshot(), Some(subagent)))
         .with_policy(mode, allow)
+        .with_local_check_gate(move || local_check_gate(&gate_root, gate_sandbox))
         .with_writes(writes)
         .with_hooks(hooks)
         .with_cancel(cancel.clone())
@@ -1634,6 +1637,8 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         app.transcript
             .push_notice(format!("warning: {}", untrusted_notice(&ctx.root)));
     }
+    let trust_query_root = ctx.root.clone();
+    app.set_workspace_trust_query(move || workspace_trust(&trust_query_root).is_trusted());
     let hooks = install_hooks(
         Hooks::load_with(&ctx.root, &config_home(), workspace_trust(&ctx.root)),
         &mut app,
@@ -1864,6 +1869,8 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
             let ctx = ToolContext::new(seed.cwd.as_path())
                 .map(|ctx| ctx.with_profile(execution))
                 .map_err(|error| error.to_string())?;
+            let gate_root = ctx.root.clone();
+            let gate_sandbox = ctx.sandbox;
             let skills = skill_catalog(&ctx.root);
             for warning in skills.warnings() {
                 eprintln!("niki: warning: {}", sanitize_terminal(&warning.to_string()));
@@ -1897,6 +1904,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
             let mut agent = Agent::new(provider, ctx, settings)
                 .with_registry(tool_registry(&factory_tools.snapshot(), Some(subagent)))
                 .with_policy(seed.mode, allow.clone())
+                .with_local_check_gate(move || local_check_gate(&gate_root, gate_sandbox))
                 .with_writes(seed.writes)
                 .with_hooks(hooks)
                 .with_cancel(seed.cancel)
@@ -2027,6 +2035,8 @@ impl Delegation {
         let allow = self.allow.clone();
         let hooks = Arc::clone(&self.hooks);
         let ctx = ctx.clone();
+        let gate_root = ctx.root.clone();
+        let gate_sandbox = ctx.sandbox;
         SubagentTool::new(
             move || tool_registry(&tools.snapshot(), None),
             move |registry, steps| {
@@ -2041,9 +2051,11 @@ impl Delegation {
                     reasoning_effort: effort,
                     ..AgentConfig::default()
                 };
+                let child_gate_root = gate_root.clone();
                 Ok(Agent::new(provider, ctx.clone(), settings)
                     .with_registry(registry)
                     .with_policy(mode, allow.clone())
+                    .with_local_check_gate(move || local_check_gate(&child_gate_root, gate_sandbox))
                     .with_writes(writes)
                     .with_hooks(Arc::clone(&hooks)))
             },
@@ -2112,10 +2124,13 @@ impl LiveBuildEnv {
         let ctx = ToolContext::new(cwd)
             .map_err(|error| error.to_string())?
             .with_profile(self.forced.unwrap_or(live.execution));
+        let gate_root = ctx.root.clone();
+        let gate_sandbox = ctx.sandbox;
         let subagent = delegation.tool(&ctx, self.tools.clone());
         let mut agent = Agent::new(provider, ctx.clone(), settings)
             .with_registry(tool_registry(&self.tools.snapshot(), Some(subagent)))
             .with_policy(parts.mode, self.allow.clone())
+            .with_local_check_gate(move || local_check_gate(&gate_root, gate_sandbox))
             .with_writes(self.writes)
             .with_hooks(Arc::clone(&self.hooks))
             .with_cancel(parts.cancel)
@@ -2152,11 +2167,14 @@ impl LiveBuildEnv {
         let ctx = ToolContext::new(cwd)
             .map_err(|error| error.to_string())?
             .with_profile(self.forced.unwrap_or(live.execution));
+        let gate_root = ctx.root.clone();
+        let gate_sandbox = ctx.sandbox;
         let mut registry = tool_registry(&self.tools.snapshot(), None);
         registry.retain_only(niki_agent::PLANNER_TOOLS);
         Ok(Agent::new(provider, ctx, settings)
             .with_registry(registry)
             .with_policy(niki_agent::planner_mode(), self.allow.clone())
+            .with_local_check_gate(move || local_check_gate(&gate_root, gate_sandbox))
             .with_writes(WriteAccess::Deny)
             .with_cancel(parts.cancel)
             .with_planner_role())
@@ -2238,6 +2256,8 @@ impl SessionFactory for LiveFactory {
         app.set_mode_cap(self.env.mode_cap);
         app.refresh_project_policy();
         app.set_execution(self.execution);
+        let trust_query_cwd = seed.cwd.clone();
+        app.set_workspace_trust_query(move || workspace_trust(&trust_query_cwd).is_trusted());
         app.set_branch(git_branch(&seed.cwd));
         app.status.set_effort(seed.effort);
         app.set_approver(true);
@@ -2725,6 +2745,21 @@ fn instructions_for(root: &Path) -> Instructions {
 /// suppresses project content rather than admitting it.
 fn workspace_trust(root: &Path) -> ProjectTrust {
     TrustStore::load().decision(root)
+}
+
+/// Whether Auto may run guarded local checks unattended for `root` inside
+/// `sandbox`.
+///
+/// A classified local check builds or tests the workspace's own code, so it
+/// runs unattended only when the workspace is trusted or the restricted
+/// profile has its sandbox available and confines the whole shell process
+/// tree. Everything else asks; a sandbox that is configured but unavailable
+/// does not open the gate.
+fn local_check_gate(root: &Path, sandbox: niki_exec::Profile) -> niki_policy::LocalCheckGate {
+    let trusted = workspace_trust(root).is_trusted();
+    let sandbox_ready =
+        sandbox == niki_exec::Profile::Restricted && niki_exec::restricted_capability().available;
+    niki_policy::LocalCheckGate::resolve(trusted, sandbox_ready)
 }
 
 /// The one line a run prints when project content is not loaded.

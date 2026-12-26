@@ -117,6 +117,18 @@ The product is a single Rust binary, distributed as one archive per platform.
   recipient switching, goal evidence, and the opt-in live planner worker and
   bounded decision router.
 
+### Security
+
+- Guarded Auto no longer runs classified local `cargo` checks unattended from
+  command syntax alone. A build or test executes the workspace's own code, so
+  Auto now asks unless the workspace is trusted (`niki trust`) or the shell
+  runs inside the Linux restricted sandbox with bubblewrap available. Manual
+  keeps asking regardless of the gate, YOLO is unchanged, an explicit
+  allow-list entry still permits the exact command, headless refuses with a
+  `blocked_actions` entry naming the reason, and the TUI approval prompt says
+  why Auto asked. A `!` line runs on the host outside the sandbox, so only
+  trust opens the gate for it.
+
 ## [2.11.0-beta.1] - 2026-12-16
 
 ### Added

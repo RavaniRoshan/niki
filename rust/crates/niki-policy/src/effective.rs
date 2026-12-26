@@ -361,6 +361,36 @@ pub fn parse_mode(raw: &str) -> Option<Mode> {
     }
 }
 
+/// Whether guarded local checks may run without an approval prompt.
+///
+/// A local check runs the workspace's own build scripts and tests, so the
+/// command's syntax cannot make it safe by itself. Auto runs a classified
+/// check unattended only when the workspace is trusted or the restricted
+/// execution profile confines the whole process tree; every other case asks
+/// like Manual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalCheckGate {
+    /// Ask before running a classified local check.
+    #[default]
+    Ask,
+    /// A trusted workspace or a verified sandbox: Auto may run the check.
+    Allow,
+}
+
+impl LocalCheckGate {
+    /// Resolve the gate from the two conditions that open it: a trusted
+    /// workspace, or a verified restricted sandbox that confines the whole
+    /// process tree. Either one opens the gate; neither leaves it asking.
+    #[must_use]
+    pub fn resolve(trusted: bool, sandbox_ready: bool) -> Self {
+        if trusted || sandbox_ready {
+            Self::Allow
+        } else {
+            Self::Ask
+        }
+    }
+}
+
 /// What kind of guarded local check a command performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalCheckKind {
@@ -393,7 +423,9 @@ impl LocalCheckKind {
 /// the command's familiar name: shell operators, environment assignments,
 /// explicit manifests or target directories, path-like operands and anything
 /// other than the small set of cargo check verbs return `None` and keep the
-/// normal approval path.
+/// normal approval path. Classification only says a line belongs to this
+/// family; whether Auto runs it unattended is decided by
+/// [`LocalCheckGate`], because building or testing executes workspace code.
 #[must_use]
 pub fn classify_local_check(command: &str) -> Option<LocalCheckKind> {
     let trimmed = command.trim();
@@ -751,21 +783,54 @@ mod tests {
     fn guarded_auto_runs_local_checks_and_manual_still_asks() {
         let empty = crate::AllowList::parse("");
         assert_eq!(
-            crate::decide(Mode::Auto, &empty, "cargo test"),
+            crate::decide(Mode::Auto, &empty, "cargo test", LocalCheckGate::Allow),
             crate::Decision::Allow
         );
         assert_eq!(
-            crate::decide(Mode::Manual, &empty, "cargo test"),
+            crate::decide(Mode::Auto, &empty, "cargo test", LocalCheckGate::Ask),
+            crate::Decision::Ask,
+            "an untrusted host workspace cannot run repository code unattended"
+        );
+        assert_eq!(
+            crate::decide(Mode::Manual, &empty, "cargo test", LocalCheckGate::Allow),
+            crate::Decision::Ask,
+            "the gate never loosens Manual"
+        );
+        assert_eq!(
+            crate::decide(
+                Mode::Auto,
+                &empty,
+                "cargo test; rm -rf .",
+                LocalCheckGate::Allow
+            ),
             crate::Decision::Ask
         );
         assert_eq!(
-            crate::decide(Mode::Auto, &empty, "cargo test; rm -rf ."),
+            crate::decide(
+                Mode::Auto,
+                &empty,
+                "curl https://example.com",
+                LocalCheckGate::Allow
+            ),
             crate::Decision::Ask
+        );
+    }
+
+    #[test]
+    fn the_local_check_gate_opens_only_for_trust_or_a_ready_sandbox() {
+        assert_eq!(LocalCheckGate::resolve(false, false), LocalCheckGate::Ask);
+        assert_eq!(
+            LocalCheckGate::resolve(true, false),
+            LocalCheckGate::Allow,
+            "a trusted workspace opens the gate"
         );
         assert_eq!(
-            crate::decide(Mode::Auto, &empty, "curl https://example.com"),
-            crate::Decision::Ask
+            LocalCheckGate::resolve(false, true),
+            LocalCheckGate::Allow,
+            "a verified sandbox opens the gate"
         );
+        assert_eq!(LocalCheckGate::resolve(true, true), LocalCheckGate::Allow);
+        assert_eq!(LocalCheckGate::default(), LocalCheckGate::Ask);
     }
 
     #[test]

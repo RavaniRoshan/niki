@@ -17,7 +17,10 @@ use niki_agent::{
 };
 use niki_commands::SlashCommand;
 use niki_config::{Config, Protocol};
-use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
+use niki_policy::{
+    AllowList, Decision, LocalCheckGate, Mode, ProgramAllow, WriteAccess, classify_local_check,
+    decide,
+};
 use niki_provider::{Image, Message};
 use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SavedImage, SessionId, SessionStore, Summary, TurnRow};
@@ -724,6 +727,11 @@ pub struct App {
     refresh_system: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Records the workspace trust grant the app asked for, if the host can.
     trust_grant: Option<Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
+    /// Reads whether the workspace is trusted, when the host can answer.
+    ///
+    /// A `!` line runs on the host whatever the execution profile is, so only
+    /// this trust answer opens the guarded local-check gate for it.
+    workspace_trusted: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Rows the transcript viewport had at the last draw, so one PageUp moves
     /// one screenful.
     pub page: usize,
@@ -1024,6 +1032,7 @@ impl App {
             mcp: Vec::new(),
             refresh_system: None,
             trust_grant: None,
+            workspace_trusted: None,
             page: 10,
             sessions: None,
             session: None,
@@ -1305,6 +1314,18 @@ impl App {
         grant: impl Fn() -> Result<(), String> + Send + Sync + 'static,
     ) {
         self.trust_grant = Some(Arc::new(grant));
+    }
+
+    /// Let the app ask whether the workspace is trusted.
+    ///
+    /// The query is read when a command is gated, so a trust grant recorded
+    /// mid-session opens the guarded local-check gate for the next `!` line.
+    pub fn set_workspace_trust_query(&mut self, query: impl Fn() -> bool + Send + Sync + 'static) {
+        self.workspace_trusted = Some(Arc::new(query));
+    }
+
+    fn workspace_is_trusted(&self) -> bool {
+        self.workspace_trusted.as_ref().is_some_and(|query| query())
     }
 
     /// Share the background shell work the host's turns started.
@@ -4130,8 +4151,15 @@ impl App {
 
     /// Record that the policy needs an answer before a command runs, and ask.
     pub fn request_approval(&mut self, request: ApprovalRequest) {
+        let mut boundary = self.approval_boundary(false);
+        if request.mode == Mode::Auto
+            && classify_local_check(&request.command).is_some()
+            && !self.workspace_is_trusted()
+        {
+            boundary.push_str(" · workspace not trusted, so Auto asks before running project code");
+        }
         self.modal = Some(Modal::Approval(
-            ApprovalModal::new(request.clone()).with_boundary(self.approval_boundary(false)),
+            ApprovalModal::new(request.clone()).with_boundary(boundary),
         ));
         self.pending = Some(request);
         self.status.turn = TurnState::Waiting;
@@ -4707,26 +4735,48 @@ impl App {
         if command.is_empty() {
             return None;
         }
-        match decide(self.status.mode, &self.allow, &command) {
+        // `!` runs on the host whatever the profile is, so only trust opens
+        // the guarded local-check gate; the restricted sandbox does not cover
+        // a line the person typed.
+        let local_checks = LocalCheckGate::resolve(self.workspace_is_trusted(), false);
+        let local_check_asks = self.status.mode == Mode::Auto
+            && local_checks == LocalCheckGate::Ask
+            && classify_local_check(&command).is_some();
+        match decide(self.status.mode, &self.allow, &command, local_checks) {
             Decision::Allow => Some(self.start_shell(command)),
             Decision::Ask if self.session_allow.permits(&command) => {
                 Some(self.start_shell(command))
             }
             Decision::Ask if self.approver => {
                 self.local_shell = Some(command.clone());
+                let mut boundary = self.approval_boundary(true);
+                if local_check_asks {
+                    boundary.push_str(
+                        " · workspace not trusted, so Auto asks before running project code",
+                    );
+                }
                 self.modal = Some(Modal::Approval(
                     ApprovalModal::new(ApprovalRequest::command(command, self.status.mode))
-                        .with_boundary(self.approval_boundary(true)),
+                        .with_boundary(boundary),
                 ));
                 None
             }
             Decision::Ask => {
-                let message = format!(
-                    "refused: `{command}` needs approval and this run has nobody to ask \
-                     (mode: {}). Set the mode to yolo, add the command to the allow-list, \
-                     or run it yourself.",
-                    self.status.mode.label()
-                );
+                let message = if local_check_asks {
+                    format!(
+                        "refused: `{command}` builds or tests this workspace's own code, \
+                         which is not trusted for unattended checks, and this run has nobody \
+                         to ask (mode: auto). Trust the workspace with `niki trust`, add the \
+                         command to the allow-list, or run it yourself."
+                    )
+                } else {
+                    format!(
+                        "refused: `{command}` needs approval and this run has nobody to ask \
+                         (mode: {}). Set the mode to yolo, add the command to the allow-list, \
+                         or run it yourself.",
+                        self.status.mode.label()
+                    )
+                };
                 self.refuse_shell(&command, &message);
                 None
             }

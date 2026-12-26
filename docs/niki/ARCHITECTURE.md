@@ -76,7 +76,8 @@ registered tool is dispatched through the same gate.
   Three kinds of action reach that callback. `shell` is decided per command
   against the allow-list, and guarded `Auto` also runs a simple classified
   local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build`) without
-  asking. `write_file` and `edit_file` are gated as tools, and `Auto` runs one
+  asking when the workspace is trusted or the restricted sandbox confines the
+  shell process tree; otherwise it asks. `write_file` and `edit_file` are gated as tools, and `Auto` runs one
   unattended when its target resolves inside the workspace; `Manual` asks, and
   a path that leaves the workspace fails resolution and takes the asking path.
   A mutating MCP tool is always gated, because a server may reach the network

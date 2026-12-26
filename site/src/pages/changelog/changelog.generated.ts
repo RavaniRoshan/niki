@@ -44,6 +44,12 @@ export const CHANGELOG: ChangelogRelease[] = [
           "Pending steering, session restrictions and the single-effect guarantee survive a mid-turn context compaction.",
           "`/duo` status only reports work from real telemetry: before a goal it says the planner is unavailable, and with a goal but no worker it says the live worker is off rather than claiming activity. `/duo pause` and `/duo resume` act on the live planner when `[duo].enabled = true` and explain otherwise. README, keymap, UI and Duo documentation describe the guarded-Auto default, recipient switching, goal evidence, and the opt-in live planner worker and bounded decision router."
         ]
+      },
+      {
+        "title": "Security",
+        "items": [
+          "Guarded Auto no longer runs classified local `cargo` checks unattended from command syntax alone. A build or test executes the workspace's own code, so Auto now asks unless the workspace is trusted (`niki trust`) or the shell runs inside the Linux restricted sandbox with bubblewrap available. Manual keeps asking regardless of the gate, YOLO is unchanged, an explicit allow-list entry still permits the exact command, headless refuses with a `blocked_actions` entry naming the reason, and the TUI approval prompt says why Auto asked. A `!` line runs on the host outside the sandbox, so only trust opens the gate for it."
+        ]
       }
     ]
   },

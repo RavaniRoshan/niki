@@ -75,13 +75,16 @@ niki: doctor only diagnoses the install; drop --acp and -n to run it
 ```
 
 A headless run has nobody to answer an approval prompt. Under the default
-guarded Auto, workspace file edits and simple classified local `cargo` checks
-run unattended; any other gated action is refused, the model sees the refusal
-as a tool result, the action is recorded in the structured output
+guarded Auto, workspace file edits run unattended, and a simple classified
+local `cargo` check runs unattended only when the workspace is trusted
+(`niki trust`) or the restricted sandbox is active (`--sandbox restricted` on
+Linux with bubblewrap); any other gated action is refused, the model sees the
+refusal as a tool result, the action is recorded in the structured output
 (`blocked_actions` in JSON, a `blocked_action` event in JSONL), and the turn
-still exits 0. If a job must run other commands, pass `--allow`, choose
-`--mode yolo`, or put them on the allow-list; [Permissions](/permissions) has
-the exact gate. Unknown `--mode` values fail the run before it starts.
+still exits 0. If a job must run other commands, trust the workspace, use the
+restricted sandbox where available, pass `--allow`, choose `--mode yolo`, or
+put them on the allow-list; [Permissions](/permissions) has the exact gate.
+Unknown `--mode` values fail the run before it starts.
 
 ## `--output-format json`
 
@@ -191,7 +194,9 @@ image prompts, which are decoded and persisted like the app's.
 Sessions from `--acp` are saved in the same `sessions.db` as the app and
 headless runs, so their ids work with `niki sessions list` and `--resume`.
 New sessions start in the effective default (guarded Auto unless `--mode` or a
-cap says otherwise). `session/new` and `session/load` accept optional `mode`
+cap says otherwise); classified local checks still ask until the workspace is
+trusted or the restricted sandbox is active, and the editor answers the
+approval prompt through `session/request_permission`. `session/new` and `session/load` accept optional `mode`
 and `readOnly` fields: `mode` can only narrow the resolved default, and
 `readOnly: true` refuses workspace writes for that session. A configured
 `[permissions].mode` or project `.niki/permissions.toml` caps the session:

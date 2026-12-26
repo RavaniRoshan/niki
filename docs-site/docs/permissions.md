@@ -11,9 +11,11 @@ profile is on: `--sandbox restricted` (or `[execution] profile = "restricted"`)
 puts the `shell` tool inside a bubblewrap sandbox where the workspace is
 writable, the rest of the filesystem is read-only and the network is
 unreachable. Hooks, MCP servers, the file tools and the `!` shortcut stay on the
-host; Auto's classifier only recognises simple local `cargo` checks. Run Niki
-in a container or under a dedicated user account when you need a boundary over
-everything; see
+host; Auto's classifier only recognises simple local `cargo` checks, and runs
+one unattended only when the workspace is trusted or the restricted profile is
+active with bubblewrap available. A `!` line runs on the host outside the
+sandbox, so it needs a trusted workspace. Run Niki in a container or under a
+dedicated user account when you need a boundary over everything; see
 [Security](/security).
 :::
 
@@ -25,7 +27,7 @@ bar names the active mode. `--mode manual|auto|yolo` selects the startup mode.
 | Mode | What runs without asking |
 | --- | --- |
 | Manual | Shell commands on the allow-list only. Everything else asks. |
-| Auto (guarded) | Allow-listed commands, built-in file writes whose target resolves inside the workspace, and simple classified local checks (`cargo test`, `cargo fmt`, `cargo check`, `cargo clippy`, `cargo build` with safe flags and targets). Everything else asks. |
+| Auto (guarded) | Allow-listed commands, built-in file writes whose target resolves inside the workspace, and simple classified local checks (`cargo test`, `cargo fmt`, `cargo check`, `cargo clippy`, `cargo build` with safe flags and targets) when the workspace is trusted or the restricted sandbox is active. Everything else asks. |
 | YOLO | Every command the policy does not deny. Nothing asks. |
 
 Guarded Auto is the default for a new session across the app, headless runs and
@@ -88,8 +90,13 @@ For one shell call, the policy answers in this order:
 4. In Auto, a command classified as a simple local check — a single `cargo
    test`, `cargo fmt`, `cargo check`, `cargo clippy` or `cargo build` with safe
    flags and no shell operators, quotes, environment assignments, toolchain
-   selection or manifest overrides — runs. The classifier inspects the actual
-   command line; a familiar program name alone is not enough.
+   selection or manifest overrides — runs unattended only when the workspace is
+   trusted (`niki trust`) or the shell runs inside the restricted sandbox
+   (Linux with bubblewrap available, which confines the whole shell process
+   tree). Otherwise it asks. The classifier inspects the actual command line; a
+   familiar program name alone is not enough, and syntax never proves the
+   project's code is safe to run: build scripts, proc macros and tests execute
+   repository code.
 5. Otherwise the call asks: the full-screen app shows the approval prompt, an
    ACP session sends `session/request_permission` to the editor, and a headless
    run has nobody to ask. It reports a refusal to the model and records the
@@ -102,6 +109,9 @@ line, and a later command that chains, redirects, or substitutes another
 command still asks — approving `git status` must not silently run
 `git status; rm -rf ~`. `d`, `n`, or `Esc` refuses. `/clear` and a new session
 drop every session rule, and nothing is written to `config.toml`.
+
+A `!` line runs on the host outside the sandbox, so only a trusted workspace
+opens the guarded local-check gate for it.
 
 The model sees an approval outcome as a tool result, not as an agent failure,
 so it can adapt to a refusal.
@@ -136,7 +146,7 @@ A command that is refused on the command line is still a valid turn result:
 | --- | --- |
 | `read_file`, `list_dir`, `grep`, `glob` | No approval prompt. Reads only. |
 | `write_file`, `edit_file` | Ask in Manual and Auto. Auto runs one unattended only when the target resolves inside the workspace; a target outside always asks. |
-| `shell` | The mode and the allow-list above. |
+| `shell` | The mode and the allow-list above; a classified local check in Auto also needs a trusted workspace or the restricted sandbox. |
 
 A write prompt names the absolute path it would touch and says whether that path
 resolves inside the workspace, so the answer is made against the real target

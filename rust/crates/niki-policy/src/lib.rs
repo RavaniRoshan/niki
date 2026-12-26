@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 mod effective;
 pub use effective::{
-    EffectivePolicy, LocalCheckKind, ModelAssessment, PolicyInputs, PolicySource, Provenance,
-    classify_local_check, parse_mode, resolve_policy, strictest,
+    EffectivePolicy, LocalCheckGate, LocalCheckKind, ModelAssessment, PolicyInputs, PolicySource,
+    Provenance, classify_local_check, parse_mode, resolve_policy, strictest,
 };
 
 /// The live approval mode behind Shift+Tab.
@@ -343,18 +343,31 @@ pub enum Decision {
 /// Decide a gated command for `mode`.
 ///
 /// Manual asks unless the allow-list permits the command; Auto allows a
-/// permit and a guarded local test/format/check/build command, and asks
-/// otherwise; YOLO allows everything the policy does not deny. A policy denial
-/// is always [`Decision::Deny`] and no mode can upgrade it — here that is the
-/// blank command, which has nothing to run.
+/// permit and, when `local_checks` is [`LocalCheckGate::Allow`], a guarded
+/// local test/format/check/build command, and asks otherwise; YOLO allows
+/// everything the policy does not deny. A policy denial is always
+/// [`Decision::Deny`] and no mode can upgrade it — here that is the blank
+/// command, which has nothing to run.
+///
+/// A classified local check builds or tests workspace code, so the gate must
+/// be opened explicitly by a host that verified the workspace is trusted or
+/// that the restricted sandbox confines the whole process tree. The default
+/// gate asks.
 #[must_use]
-pub fn decide(mode: Mode, allow: &AllowList, command: &str) -> Decision {
+pub fn decide(
+    mode: Mode,
+    allow: &AllowList,
+    command: &str,
+    local_checks: LocalCheckGate,
+) -> Decision {
     if command.trim().is_empty() {
         return Decision::Deny;
     }
     if mode == Mode::Yolo
         || allow.permits(command)
-        || (mode == Mode::Auto && classify_local_check(command).is_some())
+        || (mode == Mode::Auto
+            && local_checks == LocalCheckGate::Allow
+            && classify_local_check(command).is_some())
     {
         Decision::Allow
     } else {
@@ -635,13 +648,14 @@ pub fn capability_for(
     allow: &AllowList,
     class: ActionClass,
     command: Option<&str>,
+    local_checks: LocalCheckGate,
 ) -> Capability {
     if class == ActionClass::Write && writes.is_denied() {
         return Capability::Denied;
     }
     if class == ActionClass::Command {
         return match command {
-            Some(command) => match decide(mode, allow, command) {
+            Some(command) => match decide(mode, allow, command, local_checks) {
                 Decision::Allow => Capability::Allowed,
                 Decision::Ask => Capability::Ask,
                 Decision::Deny => Capability::Denied,
@@ -665,7 +679,12 @@ pub fn capability_matrix(
 ) -> BTreeMap<ActionClass, Capability> {
     let mut matrix = ActionClass::all()
         .iter()
-        .map(|class| (*class, capability_for(mode, writes, allow, *class, None)))
+        .map(|class| {
+            (
+                *class,
+                capability_for(mode, writes, allow, *class, None, LocalCheckGate::Ask),
+            )
+        })
         .collect::<BTreeMap<_, _>>();
     matrix.insert(
         ActionClass::Command,
@@ -963,20 +982,68 @@ mod tests {
         let listed = AllowList::parse("ls");
         let everything = AllowList::parse("all");
 
-        assert_eq!(decide(Mode::Manual, &empty, "ls"), Decision::Ask);
-        assert_eq!(decide(Mode::Manual, &listed, "ls"), Decision::Allow);
-        assert_eq!(decide(Mode::Manual, &listed, "ls -la"), Decision::Ask);
+        let gate = LocalCheckGate::Allow;
+        assert_eq!(decide(Mode::Manual, &empty, "ls", gate), Decision::Ask);
+        assert_eq!(decide(Mode::Manual, &listed, "ls", gate), Decision::Allow);
+        assert_eq!(decide(Mode::Manual, &listed, "ls -la", gate), Decision::Ask);
 
-        assert_eq!(decide(Mode::Auto, &empty, "ls"), Decision::Ask);
-        assert_eq!(decide(Mode::Auto, &listed, "ls"), Decision::Allow);
-        assert_eq!(decide(Mode::Auto, &listed, "rm -rf /"), Decision::Ask);
-        assert_eq!(decide(Mode::Auto, &everything, "rm -rf /"), Decision::Allow);
+        assert_eq!(decide(Mode::Auto, &empty, "ls", gate), Decision::Ask);
+        assert_eq!(decide(Mode::Auto, &listed, "ls", gate), Decision::Allow);
+        assert_eq!(decide(Mode::Auto, &listed, "rm -rf /", gate), Decision::Ask);
+        assert_eq!(
+            decide(Mode::Auto, &everything, "rm -rf /", gate),
+            Decision::Allow
+        );
 
-        assert_eq!(decide(Mode::Yolo, &empty, "rm -rf /"), Decision::Allow);
+        assert_eq!(
+            decide(Mode::Yolo, &empty, "rm -rf /", gate),
+            Decision::Allow
+        );
 
-        assert_eq!(decide(Mode::Manual, &empty, ""), Decision::Deny);
-        assert_eq!(decide(Mode::Auto, &listed, "   "), Decision::Deny);
-        assert_eq!(decide(Mode::Yolo, &everything, "\n"), Decision::Deny);
+        assert_eq!(decide(Mode::Manual, &empty, "", gate), Decision::Deny);
+        assert_eq!(decide(Mode::Auto, &listed, "   ", gate), Decision::Deny);
+        assert_eq!(decide(Mode::Yolo, &everything, "\n", gate), Decision::Deny);
+    }
+
+    #[test]
+    fn auto_local_checks_follow_the_trust_or_sandbox_gate() {
+        let empty = AllowList::default();
+        let listed = AllowList::parse("cargo test");
+
+        assert_eq!(
+            decide(Mode::Auto, &empty, "cargo test", LocalCheckGate::Ask),
+            Decision::Ask,
+            "untrusted host execution asks before running workspace code"
+        );
+        assert_eq!(
+            decide(Mode::Auto, &empty, "cargo test", LocalCheckGate::Allow),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide(Mode::Manual, &empty, "cargo test", LocalCheckGate::Allow),
+            Decision::Ask,
+            "the gate cannot loosen Manual"
+        );
+        assert_eq!(
+            decide(Mode::Yolo, &empty, "cargo test", LocalCheckGate::Ask),
+            Decision::Allow,
+            "YOLO is unchanged"
+        );
+        assert_eq!(
+            decide(Mode::Auto, &listed, "cargo test", LocalCheckGate::Ask),
+            Decision::Allow,
+            "an explicit allow-list entry still permits the command"
+        );
+        assert_eq!(
+            decide(
+                Mode::Auto,
+                &empty,
+                "cargo test; rm -rf .",
+                LocalCheckGate::Allow
+            ),
+            Decision::Ask,
+            "the gate never widens the classifier"
+        );
     }
 }
 
@@ -1115,7 +1182,8 @@ mod capability_matrix_tests {
                 WriteAccess::Ask,
                 &allow,
                 ActionClass::Command,
-                Some("printenv")
+                Some("printenv"),
+                LocalCheckGate::Ask
             ),
             Capability::Allowed
         );
@@ -1125,7 +1193,8 @@ mod capability_matrix_tests {
                 WriteAccess::Ask,
                 &allow,
                 ActionClass::Command,
-                Some("printenv -u HOME")
+                Some("printenv -u HOME"),
+                LocalCheckGate::Ask
             ),
             Capability::Ask,
             "a variant outside the list still asks"
@@ -1136,7 +1205,8 @@ mod capability_matrix_tests {
                 WriteAccess::Ask,
                 &allow,
                 ActionClass::Command,
-                Some("printenv")
+                Some("printenv"),
+                LocalCheckGate::Ask
             ),
             Capability::Allowed
         );
@@ -1148,7 +1218,8 @@ mod capability_matrix_tests {
                 WriteAccess::Ask,
                 &allow,
                 ActionClass::Command,
-                Some("cargo test")
+                Some("cargo test"),
+                LocalCheckGate::Ask
             ),
             Capability::Ask
         );
@@ -1163,7 +1234,8 @@ mod capability_matrix_tests {
                     WriteAccess::Deny,
                     &AllowList::parse("all"),
                     ActionClass::Write,
-                    None
+                    None,
+                    LocalCheckGate::Ask
                 ),
                 Capability::Denied
             );
@@ -1173,7 +1245,8 @@ mod capability_matrix_tests {
                     WriteAccess::Deny,
                     &AllowList::parse("printenv"),
                     ActionClass::Read,
-                    None
+                    None,
+                    LocalCheckGate::Ask
                 ),
                 Capability::Allowed,
                 "reads survive read-only"
@@ -1188,7 +1261,8 @@ mod capability_matrix_tests {
                 WriteAccess::Deny,
                 &AllowList::parse(""),
                 ActionClass::Command,
-                Some("make")
+                Some("make"),
+                LocalCheckGate::Ask
             ),
             Capability::Allowed
         );
@@ -1198,7 +1272,8 @@ mod capability_matrix_tests {
                 WriteAccess::Deny,
                 &AllowList::parse(""),
                 ActionClass::Command,
-                Some("make")
+                Some("make"),
+                LocalCheckGate::Ask
             ),
             Capability::Ask
         );
@@ -1273,7 +1348,8 @@ mod capability_matrix_tests {
                 WriteAccess::Ask,
                 &AllowList::parse("ls"),
                 ActionClass::Command,
-                Some("ls")
+                Some("ls"),
+                LocalCheckGate::Ask
             ),
             Capability::Allowed
         );
