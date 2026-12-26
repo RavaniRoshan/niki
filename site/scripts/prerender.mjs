@@ -112,7 +112,7 @@ function head(route) {
         softwareVersion: VERSION,
         license: 'https://opensource.org/license/mit',
         offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-        sameAs: ['https://github.com/RavaniRoshan/niki-agent'],
+        sameAs: ['https://github.com/RavaniRoshan/niki'],
       })}</script>`,
     );
   }

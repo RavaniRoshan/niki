@@ -5,11 +5,11 @@ the checks CI runs, and the conventions a pull request has to follow.
 
 ## Set up
 
-The product is the Rust workspace in `rust/`. Requires a Rust toolchain (1.85+).
+The product is the Rust workspace in `rust/`. Requires a Rust toolchain (1.89+).
 
 ```bash
-git clone https://github.com/RavaniRoshan/niki-agent.git
-cd niki-agent/rust
+git clone https://github.com/RavaniRoshan/niki.git
+cd niki/rust
 cargo build --release -p niki --bin niki
 cargo run -q -p niki --bin niki -- --version
 ```
@@ -36,15 +36,15 @@ cd site && bun install --frozen-lockfile && bun run typecheck && bun run check:b
 cd docs-site && npm ci && npm run check:brand && npm run build
 ```
 
-`docs-site` mirrors five repository Markdown files; edit the source document and
+`docs-site` mirrors seven repository Markdown files; edit the source document and
 run `npm run sync` there, never the generated copy.
 
 ## Pull requests
 
 - Branch names are `<github-username>/<scope>/<short-description>`.
 - Titles follow Conventional Commits: `type(scope): description`. Allowed
-  scopes are `ci`, `code`, `deps`, `docs`, `examples`, `infra`, `quickjs`,
-  `repo`, `rust`, `sdk`, and `site`. Use `rust` for the workspace, `site` for
+  scopes are `ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, and
+  `site`. Use `rust` for the workspace, `site` for
   the marketing site, `docs` for the documentation set, and `repo` for
   repository-wide changes. A title scope has to cover every package directory
   the PR touches.
@@ -73,7 +73,7 @@ template are in [`.github/RELEASING.md`](.github/RELEASING.md).
 - [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md) maps the crates and
   the turn loop.
 - The public roadmap is pinned in
-  [issue #114](https://github.com/RavaniRoshan/niki-agent/issues/114); items
+  [issue #114](https://github.com/RavaniRoshan/niki/issues/114); items
   labelled `good first issue` are scoped for a first pull request.
 - The beta feedback form collects reproducible reports from people running a
   pre-release.
@@ -82,5 +82,5 @@ template are in [`.github/RELEASING.md`](.github/RELEASING.md).
 
 - Bugs and feature requests: the issue templates.
 - Security problems: privately, through
-  [GitHub security advisories](https://github.com/RavaniRoshan/niki-agent/security/advisories/new).
+  [GitHub security advisories](https://github.com/RavaniRoshan/niki/security/advisories/new).
   See [`SECURITY.md`](SECURITY.md).

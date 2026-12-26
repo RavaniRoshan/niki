@@ -12,7 +12,7 @@ body:
 
         Read [Beta builds](https://niki-docs.vercel.app/beta) first — it lists
         the supported platforms and the known gaps. For a security problem, use
-        the [private advisory form](https://github.com/RavaniRoshan/niki-agent/security/advisories/new)
+        the [private advisory form](https://github.com/RavaniRoshan/niki/security/advisories/new)
         instead.
   - type: checkboxes
     id: checks

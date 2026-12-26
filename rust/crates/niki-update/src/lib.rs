@@ -24,10 +24,10 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 
 /// The repository whose releases are installed.
-pub const REPOSITORY: &str = "RavaniRoshan/niki-agent";
+pub const REPOSITORY: &str = "RavaniRoshan/niki";
 
 /// Where the release feed is read from unless [`API_ENV`] overrides it.
-pub const DEFAULT_API: &str = "https://api.github.com/repos/RavaniRoshan/niki-agent";
+pub const DEFAULT_API: &str = "https://api.github.com/repos/RavaniRoshan/niki";
 
 /// The environment variable that points the feed at another server.
 ///

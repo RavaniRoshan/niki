@@ -8,7 +8,7 @@ const DOCS_URL = 'https://niki-docs.vercel.app';
 const RELEASE_CARDS = [
   {
     icon: Flag,
-    tag: 'LIVE',
+    tag: 'SOURCE',
     title: 'A goal that finishes itself',
     body: 'Type /goal with criteria lines shaped C1: what must be true. Every turn ends with an unmet: line, and the session starts the next turn on its own until each criterion holds. Two failed turns stop the loop, and the goal survives a restart.',
   },
@@ -22,7 +22,7 @@ const RELEASE_CARDS = [
     icon: Terminal,
     tag: 'BETA',
     title: 'Niki Duo control surface',
-    body: 'The experimental /duo pair brings a read-only planner lane, classified decisions with authorized defaults, typed peer messages and @planner / @coder targets with separate drafts. This beta ships the control surface and planning model; the live second worker lands next.',
+    body: 'The experimental /duo pair brings a read-only planner lane, classified decisions with authorized defaults, typed peer messages and @planner / @coder targets with separate drafts. Set [duo].enabled = true to start the live planner worker; the default runs the goal in the coder lane alone.',
   },
   {
     icon: GitCompare,
@@ -36,28 +36,30 @@ export function ReleaseCampaignSection() {
   return (
     <GridBand
       id="duo"
-      ariaLabel="Niki Duo beta release campaign"
+      ariaLabel="Niki Duo source beta campaign"
       dataTestId="release-campaign-section"
       className="scroll-mt-[112px]"
     >
       <SectionEyebrow
         index="NEW"
-        label="Release · Niki Duo beta"
-        rightMeta="v2.11.0-beta.1 · 16 DEC 2026"
+        label="Source · Niki Duo beta"
+        rightMeta="source v2.11.0-beta.1 · UNRELEASED"
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-grid border-b border-grid">
         <div className="lg:col-span-7 px-5 sm:px-8 lg:px-10 py-10 lg:py-14">
           <p className="font-tech text-[11px] uppercase tracking-[0.2em] text-chart-1 dark:text-chart-2">
-            Now in beta
+            Unreleased source tree
           </p>
           <h2 className="mt-4 max-w-[18ch] font-display text-[34px] sm:text-[42px] lg:text-[50px] font-semibold leading-[1.05] tracking-[-0.03em] text-foreground [text-wrap:balance]">
-            Two lanes. One terminal. Niki Duo is in beta.
+            Two lanes. One terminal. Niki Duo is experimental.
           </h2>
           <p className="mt-5 max-w-[58ch] text-[14.5px] leading-relaxed text-muted-foreground">
             Start a goal, review every change while it works, and switch the
             experimental planning lane on when the job is long enough to deserve
-            a second look — always behind a visible token allowance.
+            a second look — always behind a visible token allowance. The
+            2.11.0-beta.1 source tree has no tagged release yet; the newest
+            published release is 2.9.0.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-2.5">
             <a href="/duo" className={`${BTN.base} ${BTN.primary}`}>

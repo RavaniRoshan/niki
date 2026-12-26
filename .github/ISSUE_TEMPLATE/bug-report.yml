@@ -13,10 +13,10 @@ body:
 
         Check these before submitting to see if your issue has already been reported or fixed:
 
-        * [README](https://github.com/RavaniRoshan/niki-agent#readme),
-        * [Documentation](https://github.com/RavaniRoshan/niki-agent/tree/niki-agent/docs/niki),
-        * [GitHub search](https://github.com/RavaniRoshan/niki-agent/issues),
-        * [Security advisories](https://github.com/RavaniRoshan/niki-agent/security/advisories/new) for anything with a security impact.
+        * [README](https://github.com/RavaniRoshan/niki#readme),
+        * [Documentation](https://github.com/RavaniRoshan/niki/tree/niki-agent/docs/niki),
+        * [GitHub search](https://github.com/RavaniRoshan/niki/issues),
+        * [Security advisories](https://github.com/RavaniRoshan/niki/security/advisories/new) for anything with a security impact.
 
         **Note:** For bug fixes, please feel free to open a PR contributing a failing test. However, please do not begin to work on a fix unless explicitly assigned to this issue by a maintainer.
   - type: checkboxes

@@ -172,7 +172,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Security",
         "items": [
-          "Every release archive carries a signed build-provenance attestation; `gh attestation verify <archive> -R RavaniRoshan/niki-agent` checks it. The release workflow runs the Rust gate at the tagged commit before it builds, and pins every action it uses to a commit.",
+          "Every release archive carries a signed build-provenance attestation; `gh attestation verify <archive> -R RavaniRoshan/niki` checks it. The release workflow runs the Rust gate at the tagged commit before it builds, and pins every action it uses to a commit.",
           "CI checks dependency licences, sources and bans with `cargo deny`, reports RustSec advisories, and runs the test suite on macOS and Windows beside Linux.",
           "`web_fetch` reaches public addresses only. Loopback, private, link-local (including cloud metadata), carrier-grade NAT and unique-local addresses are refused, whether named literally, reached through a redirect, or returned by DNS for a public name. Network errors now include their cause.",
           "On Windows, a session or allow-list rule no longer covers a command that `cmd.exe` would chain or expand: an unquoted `&`, `|`, `<`, `>`, `(`, `)` or `^`, any `%` or `!`, or a quote closed after a backslash.",
@@ -303,7 +303,7 @@ export const CHANGELOG: ChangelogRelease[] = [
           "A second footer line: key hints before the first turn, then context and token accounting once a turn has started. The state line no longer carries counts, so a long session cannot push the working directory off the screen.",
           "A terminal window title, `project — state`, with a marker that blinks while a turn waits for an answer. It is cleared when the app leaves.",
           "`[ui].motion` and the named switches `[ui].welcome`, `.progress`, `.shimmer` and `.title`, so animation is a setting rather than a mood.",
-          "[`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/UI.md), the interface contract: regions, glyphs, the motion schedule, and the settings."
+          "[`docs/niki/UI.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/UI.md), the interface contract: regions, glyphs, the motion schedule, and the settings."
         ]
       },
       {

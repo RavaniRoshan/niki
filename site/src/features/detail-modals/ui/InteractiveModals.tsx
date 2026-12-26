@@ -27,7 +27,7 @@ interface InteractiveModalsProps {
   onOpenInstall: (customCommand?: string) => void;
 }
 
-const REPO_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const REPO_URL = 'https://github.com/RavaniRoshan/niki';
 
 function getModalHeaderLabel(modal: Exclude<ActiveModal, null>): string {
   switch (modal.type) {
@@ -311,7 +311,7 @@ function GithubContent({ onOpenInstall }: { onOpenInstall: () => void }) {
           id="niki-modal-title"
           className="font-display text-[28px] sm:text-[32px] font-semibold tracking-[-0.03em] leading-[1.12] text-foreground"
         >
-          RavaniRoshan/niki-agent
+          RavaniRoshan/niki
         </h2>
         <p className="mt-2 text-[15px] leading-[1.55] text-muted-foreground">
           A terminal coding agent written in Rust and shipped as one self-contained binary. The

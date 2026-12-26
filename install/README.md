@@ -7,11 +7,11 @@ newest GitHub release, verify it against the release's `SHA256SUMS`, unpack
 `niki`, and print its `--version`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
 From a checkout the same script runs locally:

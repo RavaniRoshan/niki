@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 
 const ENDPOINT = process.env.PRODUCT_HUNT_URL ?? 'https://mcp.producthunt.com/mcp';
-const PRODUCT_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const PRODUCT_URL = 'https://github.com/RavaniRoshan/niki';
 const TOKEN = process.env.PRODUCT_HUNT_TOKEN ?? '';
 const DRY = process.env.PH_DRY_RUN === '1';
 

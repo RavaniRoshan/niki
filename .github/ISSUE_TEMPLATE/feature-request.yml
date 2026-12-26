@@ -14,9 +14,9 @@ body:
         Relevant links to check before filing a feature request to see if your request has already been made or
         if there's another way to achieve what you want:
 
-        * [README](https://github.com/RavaniRoshan/niki-agent#readme),
-        * [Documentation](https://github.com/RavaniRoshan/niki-agent/tree/niki-agent/docs/niki),
-        * [GitHub search](https://github.com/RavaniRoshan/niki-agent/issues),
+        * [README](https://github.com/RavaniRoshan/niki#readme),
+        * [Documentation](https://github.com/RavaniRoshan/niki/tree/niki-agent/docs/niki),
+        * [GitHub search](https://github.com/RavaniRoshan/niki/issues),
 
         **Note:** Do not begin work on a PR unless explicitly assigned to this issue by a maintainer.
   - type: checkboxes

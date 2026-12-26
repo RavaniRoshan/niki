@@ -4,11 +4,12 @@ title: Niki Duo (beta)
 
 # Niki Duo (beta)
 
-Niki Duo is the goal-driven work surface in the 2.11 beta: a bounded goal that
-keeps itself moving (`/goal`), and an experimental pair of lanes (`/duo`) that
-puts a read-only planner beside the coder.
+Niki Duo is the goal-driven work surface in the 2.11 source tree (version
+`2.11.0-beta.1`, not yet tagged as a GitHub release): a bounded goal that keeps
+itself moving (`/goal`), and an experimental pair of lanes (`/duo`) that puts a
+read-only planner beside the coder.
 
-This page describes what the beta actually does. With `[duo].enabled = true` in
+This page describes what the source tree actually does. With `[duo].enabled = true` in
 `config.toml`, `/duo <outcome>` starts a second, read-only planner worker
 beside the coder; both workers draw from one shared token ledger, the optional
 decision router is called for bounded low-risk judgments when
@@ -17,9 +18,9 @@ decision router is called for bounded low-risk judgments when
 the same command runs the goal in the coder lane alone and says so in the
 warning.
 
-## What is in this beta
+## What is in 2.11.0-beta.1
 
-| Surface | Status in 2.11.0-beta.1 |
+| Surface | Status in the 2.11.0-beta.1 source tree (unreleased) |
 | --- | --- |
 | `/goal <outcome>` | Runs in the app: parses criteria, reports `unmet:`, continues on its own, stops after two failed turns, persists in the session store |
 | `/duo <outcome>` | Control surface: shows the experimental warning with the token allowance, starts the goal with the planner lane enabled, reports status, and handles `sleep`, `wake`, `pause`, `resume`, `stop`, `solo`, `recap` and `answer` |
@@ -220,5 +221,5 @@ The `[duo]` table also sets the models and bounds:
 
 - [Permissions](/permissions) — guarded Auto, the allow-list and the workspace
   boundary.
-- [Beta builds](/beta) — installing a pre-release and known gaps.
-- [Changelog](/changelog) — what shipped in 2.11.0-beta.1.
+- [Beta builds](/beta) — installing a release and known gaps.
+- [Changelog](/changelog) — what is in 2.11.0-beta.1 and earlier releases.

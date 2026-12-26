@@ -35,7 +35,7 @@ version = "2.11.0-beta.1"
 edition = "2024"
 license = "MIT"
 rust-version = "1.89"
-repository = "https://github.com/RavaniRoshan/niki-agent"
+repository = "https://github.com/RavaniRoshan/niki"
 
 [workspace.dependencies]
 anyhow = "1"

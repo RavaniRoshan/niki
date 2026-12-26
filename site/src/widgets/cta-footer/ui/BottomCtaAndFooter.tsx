@@ -53,10 +53,10 @@ const FOOTER_LEGAL: StubLink[] = [
   { label: 'Documentation', href: 'https://niki-docs.vercel.app' },
   { label: 'Beta builds', href: 'https://niki-docs.vercel.app/beta' },
   { label: 'Changelog', href: '/changelog' },
-  { label: 'GitHub', href: 'https://github.com/RavaniRoshan/niki-agent' },
+  { label: 'GitHub', href: 'https://github.com/RavaniRoshan/niki' },
   {
     label: 'NOTICE',
-    href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/NOTICE',
+    href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/NOTICE',
   },
 ];
 

@@ -79,10 +79,10 @@ export interface HeroQuickPreset {
 }
 
 export const INSTALL_COMMAND =
-  'curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash';
+  'curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh | bash';
 
 export const WINDOWS_INSTALL_COMMAND =
-  'irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex';
+  'irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex';
 
 
 export const TEST_COMMAND = 'cargo test -j 4 --workspace';
@@ -994,19 +994,19 @@ export const FOOTER_COLUMNS = {
     { label: 'Download', href: '/download' },
     { label: 'Changelog', href: '/changelog' },
     { label: 'Beta builds', href: 'https://niki-docs.vercel.app/beta' },
-    { label: 'README.md', href: 'https://github.com/RavaniRoshan/niki-agent' },
-    { label: 'ARCHITECTURE.md', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/ARCHITECTURE.md' },
-    { label: 'INDEPENDENCE.md', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/INDEPENDENCE.md' },
-    { label: 'KEYMAP.md', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/KEYMAP.md' },
-    { label: 'PROVIDERS.md', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/PROVIDERS.md' },
-    { label: 'SECURITY.md', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/SECURITY.md' },
-    { label: 'NOTICE', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/NOTICE' },
+    { label: 'README.md', href: 'https://github.com/RavaniRoshan/niki' },
+    { label: 'ARCHITECTURE.md', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/ARCHITECTURE.md' },
+    { label: 'INDEPENDENCE.md', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/INDEPENDENCE.md' },
+    { label: 'KEYMAP.md', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/KEYMAP.md' },
+    { label: 'PROVIDERS.md', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/PROVIDERS.md' },
+    { label: 'SECURITY.md', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/SECURITY.md' },
+    { label: 'NOTICE', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/NOTICE' },
   ],
   ecosystem: [
-    { label: 'GitHub Repository', href: 'https://github.com/RavaniRoshan/niki-agent' },
+    { label: 'GitHub Repository', href: 'https://github.com/RavaniRoshan/niki' },
     { label: 'Rust', href: 'https://www.rust-lang.org' },
     { label: 'ratatui', href: 'https://ratatui.rs' },
     { label: 'SQLite', href: 'https://sqlite.org' },
-    { label: 'MIT NOTICE', href: 'https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/NOTICE' },
+    { label: 'MIT NOTICE', href: 'https://github.com/RavaniRoshan/niki/blob/niki-agent/NOTICE' },
   ],
 };

@@ -105,4 +105,4 @@ one.
 
 ---
 
-Source: [`docs/niki/INDEPENDENCE.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/docs/niki/INDEPENDENCE.md) in the Niki Agent repository.
+Source: [`docs/niki/INDEPENDENCE.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/docs/niki/INDEPENDENCE.md) in the Niki Agent repository.

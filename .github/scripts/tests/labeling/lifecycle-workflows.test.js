@@ -47,7 +47,7 @@ for (const label of [null, 'ci:keep-open', 'do-not-close']) {
         update: async params => closed.push(params.issue_number),
       };
       await runStep('waiting_on_author.yml', 'Close issues and PRs awaiting an author response', {
-        context: { repo: { owner: 'RavaniRoshan', repo: 'niki-agent' } },
+        context: { repo: { owner: 'RavaniRoshan', repo: 'niki' } },
         github: { rest: { issues }, paginate: (method, params) => method(params) },
       });
       assert.deepEqual(closed, label ? [] : [42]);
@@ -71,8 +71,8 @@ function waitingFixture(labels, { pull = false, replied = false, eventName = 'is
   }));
   const response = {
     user: item.user, created_at: '2020-01-02T00:00:00Z', submitted_at: '2020-01-02T00:00:00Z',
-    issue_url: 'https://api.github.com/repos/RavaniRoshan/niki-agent/issues/42',
-    pull_request_url: 'https://api.github.com/repos/RavaniRoshan/niki-agent/pulls/42',
+    issue_url: 'https://api.github.com/repos/RavaniRoshan/niki/issues/42',
+    pull_request_url: 'https://api.github.com/repos/RavaniRoshan/niki/pulls/42',
   };
   const closed = [];
   const comments = [];
@@ -99,7 +99,7 @@ function waitingFixture(labels, { pull = false, replied = false, eventName = 'is
   };
   return {
     item, events, response, closed, comments,
-    context: { repo: { owner: 'RavaniRoshan', repo: 'niki-agent' } },
+    context: { repo: { owner: 'RavaniRoshan', repo: 'niki' } },
     github: { rest: { issues, pulls }, paginate: (method, params) => method(params) },
     require: name => {
       assert.equal(name, 'fs');
@@ -186,7 +186,7 @@ function recoveryFixture(labels, { action = 'edited', assigned = true, reopenFai
   };
   const outputs = {};
   const context = {
-    repo: { owner: 'RavaniRoshan', repo: 'niki-agent' },
+    repo: { owner: 'RavaniRoshan', repo: 'niki' },
     payload: {
       action, pull_request: pr, sender: { login: 'maintainer' },
       issue: { number: 123 }, assignee: { login: 'contributor' },

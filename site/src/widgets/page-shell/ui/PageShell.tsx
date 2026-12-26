@@ -4,7 +4,7 @@ import { BTN, DuoAnnouncementStripe, NikiMark } from '../../../shared';
 import { ThemeToggleButton } from '../../../features/theme-switch';
 
 const DOCS_URL = 'https://niki-docs.vercel.app';
-const GITHUB_URL = 'https://github.com/RavaniRoshan/niki-agent';
+const GITHUB_URL = 'https://github.com/RavaniRoshan/niki';
 
 interface PageShellProps {
   children: React.ReactNode;

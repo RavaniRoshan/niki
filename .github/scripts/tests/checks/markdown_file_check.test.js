@@ -83,7 +83,7 @@ const DEFAULT_PR = {
   user: { login: "contributor", type: "User" },
   head: {
     ref: "feature-branch",
-    repo: { full_name: "RavaniRoshan/niki-agent" },
+    repo: { full_name: "RavaniRoshan/niki" },
   },
 };
 
@@ -164,7 +164,7 @@ function makeGithub({
 // claims, so a test can prove the payload's version is never consulted.
 function makeContext({ number = 7, stale = {} } = {}) {
   return {
-    repo: { owner: "RavaniRoshan", repo: "niki-agent" },
+    repo: { owner: "RavaniRoshan", repo: "niki" },
     payload: {
       pull_request: { number, ...stale },
     },
@@ -250,17 +250,17 @@ test("the default file-list limit truncates at exactly one over", () => {
 });
 
 test("recognizes release-please PRs only on full provenance", () => {
-  const repo = { owner: "RavaniRoshan", repo: "niki-agent" };
+  const repo = { owner: "RavaniRoshan", repo: "niki" };
   const genuine = {
     authorLogin: "github-actions[bot]",
     authorType: "Bot",
     headRef: `${RELEASE_PLEASE_BRANCH_PREFIX}niki-agent`,
-    headRepo: "RavaniRoshan/niki-agent",
+    headRepo: "RavaniRoshan/niki",
   };
   assert.equal(isReleasePleasePr(genuine, repo), true);
   // Case-insensitive repo comparison, since GitHub is inconsistent about case.
   assert.equal(
-    isReleasePleasePr({ ...genuine, headRepo: "RavaniRoshan/Niki-Agent" }, repo),
+    isReleasePleasePr({ ...genuine, headRepo: "RavaniRoshan/Niki" }, repo),
     true,
   );
 
@@ -294,14 +294,14 @@ test("recognizes release-please PRs only on full provenance", () => {
 // used to carry — fails here, while fixtures built from the constant keep
 // passing.
 test("exempts the branch release-please opens against the default branch", () => {
-  const repo = { owner: "RavaniRoshan", repo: "niki-agent" };
+  const repo = { owner: "RavaniRoshan", repo: "niki" };
   assert.equal(
     isReleasePleasePr(
       {
         authorLogin: "github-actions[bot]",
         authorType: "Bot",
         headRef: "release-please--branches--niki-agent--components--niki-agent",
-        headRepo: "RavaniRoshan/niki-agent",
+        headRepo: "RavaniRoshan/niki",
       },
       repo,
     ),
@@ -409,7 +409,7 @@ test("passes a release-please PR that adds a new component CHANGELOG", async () 
       user: { login: "github-actions[bot]", type: "Bot" },
       head: {
         ref: `${RELEASE_PLEASE_BRANCH_PREFIX}newpkg`,
-        repo: { full_name: "RavaniRoshan/niki-agent" },
+        repo: { full_name: "RavaniRoshan/niki" },
       },
     },
     files: [{ filename: "libs/newpkg/CHANGELOG.md", status: "added" }],
@@ -506,7 +506,7 @@ test("release-please provenance is read live, not from the payload", async () =>
       user: { login: "github-actions[bot]", type: "Bot" },
       head: {
         ref: `${RELEASE_PLEASE_BRANCH_PREFIX}newpkg`,
-        repo: { full_name: "RavaniRoshan/niki-agent" },
+        repo: { full_name: "RavaniRoshan/niki" },
       },
     },
   });
