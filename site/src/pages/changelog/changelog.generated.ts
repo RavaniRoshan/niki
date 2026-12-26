@@ -47,11 +47,18 @@ export const CHANGELOG: ChangelogRelease[] = [
         ]
       },
       {
+        "title": "Fixed",
+        "items": [
+          "An SSE stream that sends `[DONE]` without ever reporting a finish reason is now a stream error with the partial text preserved, matching the documented rule that a stream ending without a finish reason is not a completed turn."
+        ]
+      },
+      {
         "title": "Security",
         "items": [
           "Guarded Auto no longer runs classified local `cargo` checks unattended from command syntax alone. A build or test executes the workspace's own code, so Auto now asks unless the workspace is trusted (`niki trust`) or the shell runs inside the Linux restricted sandbox with bubblewrap available. Manual keeps asking regardless of the gate, YOLO is unchanged, an explicit allow-list entry still permits the exact command, headless refuses with a `blocked_actions` entry naming the reason, and the TUI approval prompt says why Auto asked. A `!` line runs on the host outside the sandbox, so only trust opens the gate for it.",
           "`credentials.toml` is now replaced atomically by a freshly created owner-only file: mode `0600` on Unix (including when a pre-existing file was group- or world-readable) and an owner-only ACL for the current user on Windows. A symbolic link or reparse point in its place is refused on load and write, concurrent `/connect` saves serialize on a lock file so no provider key is lost, and stale temporary files are cleaned up. A key stored by `/connect` during a session is registered for redaction immediately. The `git` and browser-probe children that previously inherited the full environment now strip credential-shaped variables like every other child.",
-          "Child processes strip a wider set of credential-shaped environment names: in addition to `*_API_KEY`, `*_TOKEN` and `*_SECRET`, names ending in `*_KEY`, `*_KEY_ID`, `*_PASSWORD`, `*_PASSWD`, `*_CREDENTIAL` or `*_CREDENTIALS` are removed (ASCII case-insensitive), so variables such as `AWS_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` and `DB_PASSWORD` no longer reach shells, hooks, MCP servers or other children. The same names are registered for output redaction. `[execution].env_keep` still forwards an exact name on purpose."
+          "Child processes strip a wider set of credential-shaped environment names: in addition to `*_API_KEY`, `*_TOKEN` and `*_SECRET`, names ending in `*_KEY`, `*_KEY_ID`, `*_PASSWORD`, `*_PASSWD`, `*_CREDENTIAL` or `*_CREDENTIALS` are removed (ASCII case-insensitive), so variables such as `AWS_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` and `DB_PASSWORD` no longer reach shells, hooks, MCP servers or other children. The same names are registered for output redaction. `[execution].env_keep` still forwards an exact name on purpose.",
+          "Headless `-n` text output strips control characters and invisible direction/tag characters from model answers before writing them to stdout, matching the full-screen renderer, so model output cannot send terminal escape sequences to the user's terminal. JSON and JSONL output keep escaping them as JSON."
         ]
       }
     ]
