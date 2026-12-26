@@ -116,6 +116,7 @@ export default defineConfig({
           { text: 'Architecture', link: '/architecture' },
           { text: 'Independence', link: '/independence' },
           { text: 'Security', link: '/security' },
+          { text: 'Threat model', link: '/threat-model' },
         ],
       },
       {

@@ -270,14 +270,15 @@ set -euo pipefail
 
 niki -n "run the test suite and write a short summary to test-report.md" \
   --root . \
-  --allow 'cargo*,git*' \
+  --allow 'cargo test --workspace --locked' \
   --output-format json \
   --quiet > turn.json
 ```
 
-The same lines work as the body of a CI step. `--allow` keeps the commands the
-turn needs from waiting for an approval nobody can give; without it, an
-ungated command is refused and the turn still exits 0. `--output-format json`
+The same lines work as the body of a CI step. `--allow` takes exact commands —
+list the ones you reviewed — and keeps them from waiting for an approval nobody
+can give; without it, an ungated command is refused and the turn still exits 0.
+`--output-format json`
 leaves the answer, the token counts, the effective mode, any blocked actions
 and the stop reason in `turn.json`, and `--quiet` keeps the job log free of
 tool lines.

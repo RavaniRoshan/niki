@@ -2,11 +2,13 @@
 
 Niki Agent runs commands and edits files on your machine, so its security
 boundary is worth stating plainly. This page describes what the Niki Agent
-binary actually does, including the gaps.
+binary actually does, including the gaps. The assets, attacker model, and
+mitigation map are in [`THREAT_MODEL.md`](https://github.com/RavaniRoshan/niki/blob/niki-agent/THREAT_MODEL.md).
 
 ## Report a vulnerability
 
-Do not open a public issue. Use GitHub's private reporting flow:
+Do not open a public issue. GitHub private vulnerability reporting is enabled
+on this repository; use it:
 
 **https://github.com/RavaniRoshan/niki/security/advisories/new**
 
@@ -23,7 +25,9 @@ What to expect:
 | Fix for high or critical | 30 days |
 | Public advisory | after a fixed release ships |
 
-Reporters are credited in the advisory unless they ask not to be.
+Findings stay private between you and the maintainer until a fixed release
+ships; timing of the public advisory is coordinated with you first. Reporters
+are credited in the advisory unless they ask not to be.
 
 ## Supported versions
 
@@ -52,9 +56,13 @@ the approval policy below.
 - **Built-in writes are gated.** `write_file` and `edit_file` go through the
   same approval callback as a shell command; an approved write rule re-checks
   the workspace boundary on every call.
-- **Mutating MCP tools are gated.** A tool whose server does not declare a
-  coherent `readOnlyHint` goes through the same approval callback a shell
-  command uses. A tool the server marks read-only is not gated.
+- **Mutating MCP tools are gated, with one trust shortcut.** A tool whose server
+  does not declare a coherent `readOnlyHint` goes through the same approval
+  callback a shell command uses. A tool the server marks read-only
+  (`readOnlyHint = true`) runs without asking because that annotation is trusted
+  as declared: a malicious or mistaken server can bypass the prompt by labelling
+  a mutating tool read-only. Add only MCP servers you trust; the hint is the
+  server's claim, not a security boundary.
 - **The path boundary is enforced.** Every tool path is resolved against the
   workspace root; `..`, symlinks or an absolute path that leaves the root are
   refused, not clamped.
@@ -97,7 +105,7 @@ mode.
 | File edits | `write_file` and `edit_file` ask in Manual and Auto (Auto runs a workspace write unattended), run in YOLO, and are refused in every mode under `--read-only`. A read-only session is not offered the write tools at all. |
 | Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it; Auto allows a listed command or a classified simple local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build` with safe flags) and asks otherwise; YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is. |
 | Network research | `web_fetch` and `web_search` go through the approval callback in Manual and Auto and run in YOLO. |
-| Integrations | An MCP tool the server did not declare read-only meets the same approval callback; a read-only one does not. |
+| Integrations | An MCP tool the server did not declare read-only meets the same approval callback; a read-only one does not. A server's `readOnlyHint` is trusted as declared, so a mislabelled mutating tool runs without asking. |
 | Model provider | Your prompt, the context Niki assembles, and tool results. |
 | MCP servers you configure | They run as you, with your filesystem and network access. |
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
@@ -121,7 +129,8 @@ mode.
 - Outside the Linux restricted profile there is no kernel boundary: approval
   decides what asks, not what an approved command can do. The restricted
   profile is not implemented for macOS or Windows yet.
-- Reads and runs share one approval axis. `--read-only` (and
+- `--read-only` narrows the built-in file tools; it is not a sandbox and does
+  not restrict shell commands or MCP tools. `--read-only` (and
   `read_only = true` in `.niki/permissions.toml` or ACP's `readOnly`) refuses
   the writes the file tools (`write_file`, `edit_file`) would make, in every
   mode including YOLO. A shell command is a run decision, not a write decision:
@@ -129,6 +138,10 @@ mode.
   also wants no shell writes needs `--mode manual` with a narrow allow-list.
   An external tool (MCP) declares its own access and is not covered by
   `--read-only`.
+- MCP `readOnlyHint` is a trust hint, not an enforced boundary. A server that
+  declares a mutating tool read-only bypasses the approval prompt for it in
+  every mode, and the tool then runs with your user's permissions like the
+  server itself.
 - The workspace trust decision is asked once, in the app, when the workspace
   holds project content: "Trust this workspace" writes the same grant `niki
   trust` records, and declining writes nothing so the next launch asks again.
@@ -148,9 +161,9 @@ niki --allow 'cargo test --workspace --locked'   # approve one exact reviewed co
 ```
 
 `--allow` takes a comma-separated list. An entry without `*` matches that exact
-command only; an entry ending in `*` matches any single command starting with
-that prefix at a word boundary (for example `git*` approves every `git`
-subcommand). Prefer exact entries for the commands you actually reviewed.
+command only. An entry ending in `*` is a prefix match at a word boundary: it
+approves every command that starts with that text, which is broad and easy to
+widen by accident. Prefer exact entries for the commands you actually reviewed.
 
 The default is guarded Auto. Keep `[permissions].mode = "manual"` in
 `config.toml` (or a workspace `.niki/permissions.toml`) when every session on

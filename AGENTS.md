@@ -19,6 +19,8 @@ Read next:
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — the contributor loop.
 - [`SECURITY.md`](SECURITY.md) — reporting, supported versions, trust
   boundaries.
+- [`THREAT_MODEL.md`](THREAT_MODEL.md) — assets, attacker model, boundaries,
+  and the mitigation map.
 
 ## Layout — what lives where
 
@@ -34,6 +36,7 @@ Read next:
 | `.github/scripts/` | Labeling, scope/branch/format checks, stale-PR cleanup | Tested by `helper-tests.yml`. |
 | `.github/ISSUE_TEMPLATE/`, `.github/images/` | Issue forms and repository images | — |
 | `SECURITY.md` | Reporting and trust boundaries | Mirrored into `docs-site/docs/security.md`. |
+| `THREAT_MODEL.md` | Assets, attacker model, boundaries, and mitigation map | Mirrored into `docs-site/docs/threat-model.md`. |
 | `CHANGELOG.md` | What readers see per release | Feeds both sites; see the pipeline below. |
 | `README.md` | The front page: pitch, install, feature map | The version badge and `NIKI_VERSION` example move with a release. |
 | `NOTICE`, `LICENSE` | Attribution and licence | The only place another product may be credited. |
@@ -63,6 +66,7 @@ never edit a generated copy.**
 | `docs/niki/ARCHITECTURE.md` | `docs-site/docs/architecture.md` |
 | `docs/niki/INDEPENDENCE.md` | `docs-site/docs/independence.md` |
 | `SECURITY.md` | `docs-site/docs/security.md` |
+| `THREAT_MODEL.md` | `docs-site/docs/threat-model.md` |
 | `CHANGELOG.md` | `docs-site/docs/changelog.md` |
 
 ```bash
