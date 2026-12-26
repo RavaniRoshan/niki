@@ -4,7 +4,7 @@
 //! `Agent` turns through `SessionSupervisor`, worker threads, the shared
 //! `DuoBudget` ledger and the `DecisionRouter`, with no network calls.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,23 +73,67 @@ fn tool_call_turn(calls: &[(&str, &str)]) -> ScriptItem {
 }
 
 struct LoggedRequest {
+    id: usize,
     role: String,
     request: ChatRequest,
     begin: Instant,
     end: Option<Instant>,
 }
 
-#[derive(Default)]
 struct RequestLog {
+    origin: Instant,
     entries: Mutex<Vec<LoggedRequest>>,
+    trace: Mutex<Vec<String>>,
+    entry_gates: Mutex<HashMap<&'static str, std::sync::mpsc::Receiver<()>>>,
     active: AtomicUsize,
     peak: AtomicUsize,
 }
 
+impl Default for RequestLog {
+    fn default() -> Self {
+        Self {
+            origin: Instant::now(),
+            entries: Mutex::new(Vec::new()),
+            trace: Mutex::new(Vec::new()),
+            entry_gates: Mutex::new(HashMap::new()),
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
+    }
+}
+
 impl RequestLog {
+    fn event(&self, kind: &str, detail: impl AsRef<str>) {
+        let at_ms = self.origin.elapsed().as_millis();
+        self.trace
+            .lock()
+            .expect("trace")
+            .push(format!("+{at_ms}ms {kind}: {}", detail.as_ref()));
+    }
+
+    fn trace_text(&self) -> String {
+        self.trace.lock().expect("trace").join("\n")
+    }
+
+    /// Block the next provider entry for `role` until the returned sender fires.
+    fn hold_next_entry(&self, role: &'static str) -> std::sync::mpsc::Sender<()> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.entry_gates
+            .lock()
+            .expect("entry gates")
+            .insert(role, receiver);
+        sender
+    }
+
+    fn take_entry_gate(&self, role: &str) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.entry_gates.lock().expect("entry gates").remove(role)
+    }
+
     fn start(&self, role: &str, request: ChatRequest) -> usize {
         let mut entries = self.entries.lock().expect("request log");
+        let id = entries.len();
         entries.push(LoggedRequest {
+            id,
             role: role.to_owned(),
             request,
             begin: Instant::now(),
@@ -97,19 +141,26 @@ impl RequestLog {
         });
         let index = entries.len() - 1;
         drop(entries);
+        self.event("provider_entry", format!("request_id={id} role={role}"));
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);
         index
     }
 
-    fn end(&self, index: usize) {
+    fn end(&self, index: usize, terminal: &'static str) {
         let mut entries = self.entries.lock().expect("request log");
         if let Some(entry) = entries.get_mut(index)
             && entry.end.is_none()
         {
             entry.end = Some(Instant::now());
+            let id = entry.id;
+            let role = entry.role.clone();
             drop(entries);
             self.active.fetch_sub(1, Ordering::SeqCst);
+            self.event(
+                "provider_terminal",
+                format!("request_id={id} role={role} state={terminal}"),
+            );
         }
     }
 
@@ -151,7 +202,7 @@ impl Stream for EndingStream {
         let next = self.inner.poll_next_unpin(cx);
         if matches!(next, Poll::Ready(None)) && !self.ended {
             self.ended = true;
-            self.log.end(self.index);
+            self.log.end(self.index, "completed");
         }
         next
     }
@@ -160,7 +211,7 @@ impl Stream for EndingStream {
 impl Drop for EndingStream {
     fn drop(&mut self) {
         if !self.ended {
-            self.log.end(self.index);
+            self.log.end(self.index, "dropped");
         }
     }
 }
@@ -182,10 +233,27 @@ impl Provider for ScriptProvider {
         &self,
         request: ChatRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        if let Some(receiver) = self.log.take_entry_gate(self.role) {
+            self.log
+                .event("provider_entry_held", format!("role={}", self.role));
+            let _ = receiver.recv();
+            self.log
+                .event("provider_entry_released", format!("role={}", self.role));
+        }
+        self.log
+            .event("provider_stream_called", format!("role={}", self.role));
         let index = self.log.start(self.role, request);
         let gate = self.gate.lock().expect("gate").pop_front();
         if let Some(receiver) = gate {
+            self.log.event(
+                "provider_gate_wait",
+                format!("request_id={index} role={}", self.role),
+            );
             let _ = receiver.recv();
+            self.log.event(
+                "provider_gate_released",
+                format!("request_id={index} role={}", self.role),
+            );
         }
         let item = self
             .script
@@ -400,9 +468,12 @@ impl SessionFactory for DuoFactory {
             gate: Arc::clone(&self.coder_gate),
         };
         let ctx = self.ctx.clone();
+        let log = Arc::clone(&self.log);
+        log.event("worker_spawn", "role=coder factory");
         let worker = WorkerHandle::spawn_with("mock:mock-coder", Mode::Auto, move |parts| {
             let provider = provider.clone();
             let ctx = ctx.clone();
+            log.event("worker_start", "role=coder factory");
             Ok(build_coder_agent(provider, ctx, parts))
         });
         let mut app = build_app(
@@ -425,12 +496,15 @@ impl SessionFactory for DuoFactory {
             gate: Arc::clone(&self.planner_gate),
         };
         let ctx = self.ctx.clone();
+        let log = Arc::clone(&self.log);
+        log.event("worker_spawn", "role=planner");
         Some(WorkerHandle::spawn_with(
             &seed.model,
             niki_agent::planner_mode(),
             move |parts| {
                 let provider = provider.clone();
                 let ctx = ctx.clone();
+                log.event("worker_start", "role=planner");
                 Ok(build_planner_agent(provider, ctx, parts))
             },
         ))
@@ -500,9 +574,12 @@ impl Harness {
             gate: Arc::clone(&coder_gate),
         };
         let coder_ctx = ToolContext::new(workspace.path()).expect("ctx");
+        let coder_log = Arc::clone(&log);
+        log.event("worker_spawn", "role=coder main");
         let worker = WorkerHandle::spawn_with("mock:mock-coder", Mode::Auto, move |parts| {
             let provider = coder_provider.clone();
             let ctx = coder_ctx.clone();
+            coder_log.event("worker_start", "role=coder main");
             Ok(build_coder_agent(provider, ctx, parts))
         });
         let mut app = build_app(workspace.path(), &store_path, &config, &config_path, None);
@@ -547,6 +624,7 @@ impl Harness {
             text.push_str(": ");
             text.push_str(line);
         }
+        self.log.event("duo_start", format!("outcome={outcome}"));
         let command = submit_text(self.supervisor.active_app_mut(), &text)
             .expect("/duo must return a command");
         assert!(
@@ -582,7 +660,8 @@ impl Harness {
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {what}\n--- transcript ---\n{}",
+                "timed out waiting for {what}\n--- trace ---\n{}\n--- transcript ---\n{}",
+                self.log.trace_text(),
                 self.transcript()
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -817,6 +896,17 @@ fn d02_absent_and_failed_planner_leave_the_coder_working_alone() {
     assert!(text.contains("planner failed"), "{text}");
 }
 
+fn planner_asleep_and_coder_request_held(harness: &Harness) -> bool {
+    harness.log.count("coder") == 1
+        && harness.log.count("planner") == 2
+        && harness
+            .log
+            .role_requests("planner")
+            .iter()
+            .all(|(_, _, end)| end.is_some())
+        && !harness.supervisor.active_app().planner_eligible()
+}
+
 #[test]
 fn d02_planner_investigates_and_sleeps_while_coder_is_down() {
     let mut harness = Harness::new(
@@ -828,17 +918,10 @@ fn d02_planner_investigates_and_sleeps_while_coder_is_down() {
         duo_config(),
     );
     harness.start_duo("independent lanes", &[("C1", "done")]);
-    harness.drain_until("planner sleeps and coder request starts", |h| {
-        // The provider workers are scheduled independently. Wait for the held
-        // coder request as well as the planner state before asserting overlap.
-        h.log.count("coder") == 1
-            && h.log.count("planner") == 2
-            && h.log
-                .role_requests("planner")
-                .iter()
-                .all(|(_, _, end)| end.is_some())
-            && !h.supervisor.active_app().planner_eligible()
-    });
+    harness.drain_until(
+        "planner sleeps and coder request starts",
+        planner_asleep_and_coder_request_held,
+    );
     let status = harness.slash("/duo");
     assert!(status.is_none());
     let text = harness.transcript();
@@ -857,6 +940,85 @@ fn d02_planner_investigates_and_sleeps_while_coder_is_down() {
             && h.log.role_requests("coder")[0].2.is_some()
     });
     assert!(harness.transcript().contains("coder woke later"));
+    let trace = harness.log.trace_text();
+    for expected in [
+        "duo_start:",
+        "worker_spawn: role=planner",
+        "worker_start: role=planner",
+        "provider_entry: request_id=",
+        "provider_terminal:",
+        "state=completed",
+    ] {
+        assert!(
+            trace.contains(expected),
+            "missing {expected:?} in trace:\n{trace}"
+        );
+    }
+    if std::env::var_os("NIKI_TEST_TRACE").is_some() {
+        eprintln!("--- d02 trace ---\n{trace}");
+    }
+}
+
+/// The coder and the planner are separate workers. The planner can finish
+/// both of its turns and fall asleep while the coder has not yet entered its
+/// provider. The wait condition must require the coder request before any
+/// assertion about the held coder request runs.
+#[test]
+fn d02b_wait_requires_coder_request_even_when_planner_slept_first() {
+    let mut harness = Harness::new(
+        vec![text_turn("coder woke later\nunmet: none")],
+        Some(vec![text_turn("NONE"), text_turn("NONE")]),
+        false,
+        true,
+        false,
+        duo_config(),
+    );
+    let release_entry = harness.log.hold_next_entry("coder");
+    harness.start_duo("independent lanes", &[("C1", "done")]);
+    harness.drain_until("planner sleeps before the coder enters its provider", |h| {
+        h.log.count("planner") == 2
+            && h.log
+                .role_requests("planner")
+                .iter()
+                .all(|(_, _, end)| end.is_some())
+            && !h.supervisor.active_app().planner_eligible()
+    });
+    assert_eq!(
+        harness.log.count("coder"),
+        0,
+        "the coder is held before provider entry:\n{}",
+        harness.log.trace_text()
+    );
+    assert!(
+        !planner_asleep_and_coder_request_held(&harness),
+        "the wait condition must stay false until the coder request exists:\n{}",
+        harness.log.trace_text()
+    );
+
+    release_entry
+        .send(())
+        .expect("release coder provider entry");
+    harness.drain_until(
+        "planner asleep and coder request held",
+        planner_asleep_and_coder_request_held,
+    );
+    assert_eq!(harness.log.count("planner"), 2);
+    assert_eq!(harness.log.count("coder"), 1);
+    assert!(
+        harness.log.role_requests("coder")[0].2.is_none(),
+        "the coder request is still held after the planner slept"
+    );
+
+    harness.release_coder();
+    harness.drain_until("coder finishes after the held request", |h| {
+        !h.supervisor.active_app().goal_active()
+            && h.log.count("coder") == 1
+            && h.log.role_requests("coder")[0].2.is_some()
+    });
+    assert!(harness.transcript().contains("coder woke later"));
+    if std::env::var_os("NIKI_TEST_TRACE").is_some() {
+        eprintln!("--- d02b trace ---\n{}", harness.log.trace_text());
+    }
 }
 
 // ---------------------------------------------------------------------------
