@@ -106,10 +106,12 @@ pub fn redact_secrets(text: &str) -> String {
 
 /// Whether `name` should be stripped from a child's environment.
 ///
-/// True when the config named it as a credential source, or when it ends in
-/// `_API_KEY`, `_TOKEN` or `_SECRET` — the heuristic catches a provider the
-/// config never mentioned — except when `[execution].env_keep` names it
-/// exactly.
+/// True when the config named it as a credential source, or when its name ends
+/// (ASCII case-insensitively) in `_API_KEY`, `_KEY`, `_KEY_ID`, `_TOKEN`,
+/// `_SECRET`, `_PASSWORD`, `_PASSWD`, `_CREDENTIAL` or `_CREDENTIALS` — the
+/// heuristic catches a provider, cloud tool or database the config never
+/// mentioned (for example `AWS_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`,
+/// `DB_PASSWORD`) — except when `[execution].env_keep` names it exactly.
 #[must_use]
 pub fn credential_env_name(name: &str) -> bool {
     let Some(lock) = CREDENTIAL_ENVS.get() else {
@@ -124,9 +126,20 @@ pub fn credential_env_name(name: &str) -> bool {
     if set.configured.contains(name) {
         return true;
     }
-    ["_API_KEY", "_TOKEN", "_SECRET"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+    let upper = name.to_ascii_uppercase();
+    [
+        "_API_KEY",
+        "_KEY",
+        "_KEY_ID",
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PASSWD",
+        "_CREDENTIAL",
+        "_CREDENTIALS",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
 }
 
 /// Whether `name` is a credential variable the config knows about.
@@ -964,11 +977,16 @@ mod tests {
         assert!(super::credential_env_name("SOMETHING_TOKEN"));
         assert!(super::credential_env_name("SOMETHING_SECRET"));
         assert!(super::credential_env_name("SOMETHING_ELSE_API_KEY"));
+        assert!(super::credential_env_name("AWS_SECRET_ACCESS_KEY"));
+        assert!(super::credential_env_name("aws_secret_access_key"));
+        assert!(super::credential_env_name("DB_PASSWORD"));
+        assert!(super::credential_env_name("AWS_ACCESS_KEY_ID"));
+        assert!(super::credential_env_name("API_KEY"));
         assert!(!super::credential_env_name("PATH"));
         assert!(!super::credential_env_name("NIKI_TEST_KEEP"));
         assert!(!super::credential_env_name("TOKEN_COUNT"));
         assert!(!super::credential_env_name("SECRET_ID"));
-        assert!(!super::credential_env_name("API_KEY"));
+        assert!(!super::credential_env_name("KEYBOARD_LAYOUT"));
 
         let command = super::shell_command("true");
         let removed: Vec<String> = command
