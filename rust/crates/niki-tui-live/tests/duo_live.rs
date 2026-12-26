@@ -828,8 +828,11 @@ fn d02_planner_investigates_and_sleeps_while_coder_is_down() {
         duo_config(),
     );
     harness.start_duo("independent lanes", &[("C1", "done")]);
-    harness.drain_until("planner sleeps after two empty turns", |h| {
-        h.log.count("planner") == 2
+    harness.drain_until("planner sleeps and coder request starts", |h| {
+        // The provider workers are scheduled independently. Wait for the held
+        // coder request as well as the planner state before asserting overlap.
+        h.log.count("coder") == 1
+            && h.log.count("planner") == 2
             && h.log
                 .role_requests("planner")
                 .iter()
