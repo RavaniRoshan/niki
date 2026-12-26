@@ -176,9 +176,10 @@ struct Pump {
 
 /// Read `response` as SSE, mapping each complete frame with `parse`.
 ///
-/// A frame whose payload is `[DONE]` ends the stream cleanly, and a
-/// [`StreamEvent::Done`] marks a finish reason. A body that ends without
-/// either is a truncated response, not a completed turn, so it ends with
+/// A frame whose payload is `[DONE]` ends the stream, and a
+/// [`StreamEvent::Done`] marks a finish reason. A stream that ends without a
+/// finish reason — whether `[DONE]` arrives or the body simply closes — is a
+/// truncated response, not a completed turn, so it ends with
 /// [`ProviderError::Stream`].
 ///
 /// Every chunk from the socket resets the inactivity wait, including SSE
@@ -224,7 +225,18 @@ where
                 while let Some(event) = pump.decoder.next_event() {
                     if event.data.trim() == "[DONE]" {
                         pump.done = true;
-                        return None;
+                        if pump.finished {
+                            return None;
+                        }
+                        return Some((
+                            Err(ProviderError::Stream {
+                                provider: pump.provider.clone(),
+                                message: "the response stream ended before the model finished"
+                                    .to_owned(),
+                                retryable: true,
+                            }),
+                            Some(pump),
+                        ));
                     }
                     match (pump.parse)(event) {
                         Ok(parsed) => {

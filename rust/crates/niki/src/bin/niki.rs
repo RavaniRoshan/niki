@@ -3023,7 +3023,8 @@ fn env_value(name: &str) -> Option<String> {
 fn report(event: &AgentEvent, quiet: bool, out: &mut impl Write) {
     match event {
         AgentEvent::Text(delta) => {
-            let _ = out.write_all(delta.as_bytes());
+            let (clean, _) = niki_render::strip_invisible(delta);
+            let _ = out.write_all(clean.as_bytes());
             let _ = out.flush();
         }
         AgentEvent::ToolStart { name, arguments } if !quiet => {
@@ -3300,6 +3301,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn headless_text_output_strips_controls_and_invisible_characters() {
+        let event = AgentEvent::Text("ok \x1b[31mred\x1b[0m\n\tkeep\u{202e}\u{200b}".to_owned());
+        let mut out = Vec::new();
+        report(&event, false, &mut out);
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "ok [31mred[0m\n\tkeep"
+        );
+    }
 
     #[test]
     fn parse_mode_argument_defaults_to_none_and_rejects_unknown_words() {

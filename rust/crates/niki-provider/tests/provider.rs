@@ -297,6 +297,35 @@ async fn openai_a_stream_that_closes_without_a_finish_is_an_error() {
 }
 
 #[tokio::test]
+async fn openai_a_done_marker_without_a_finish_reason_is_an_error() {
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = MockServer::start(vec![MockResponse::sse(body)]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", fast_retry(1)).expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[0].as_ref().expect("first event"),
+        &StreamEvent::TextDelta("partial".to_owned())
+    );
+    assert!(
+        matches!(
+            events[1],
+            Err(ProviderError::Stream {
+                retryable: true,
+                ..
+            })
+        ),
+        "a [DONE] without a finish reason must fail, got {:?}",
+        events[1]
+    );
+}
+
+#[tokio::test]
 async fn openai_an_empty_response_is_an_error_not_a_finished_turn() {
     let server = MockServer::start(vec![MockResponse::sse("")]);
     let provider = OpenAiProvider::new("mock", server.url(), "k", fast_retry(1)).expect("provider");

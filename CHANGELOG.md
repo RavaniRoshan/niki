@@ -128,6 +128,12 @@ The product is a single Rust binary, distributed as one archive per platform.
   browser tests with Chromium's own sandbox; the release verify gate does the
   same.
 
+### Fixed
+
+- An SSE stream that sends `[DONE]` without ever reporting a finish reason is
+  now a stream error with the partial text preserved, matching the documented
+  rule that a stream ending without a finish reason is not a completed turn.
+
 ### Security
 
 - Guarded Auto no longer runs classified local `cargo` checks unattended from
@@ -156,6 +162,11 @@ The product is a single Rust binary, distributed as one archive per platform.
   reach shells, hooks, MCP servers or other children. The same names are
   registered for output redaction. `[execution].env_keep` still forwards an
   exact name on purpose.
+- Headless `-n` text output strips control characters and invisible
+  direction/tag characters from model answers before writing them to stdout,
+  matching the full-screen renderer, so model output cannot send terminal
+  escape sequences to the user's terminal. JSON and JSONL output keep escaping
+  them as JSON.
 
 ## [2.11.0-beta.1] - 2026-12-16
 
