@@ -25,9 +25,14 @@ pull request:
 ```bash
 cd rust
 cargo fmt --all -- --check
-cargo clippy -j 2 --workspace --all-targets -- -D warnings
-cargo test -j 2 --workspace
+cargo clippy -j 2 --workspace --all-targets --locked -- -D warnings
+cargo test -j 2 --workspace --locked --no-fail-fast
+cargo deny --config deny.toml check
 ```
+
+Also run `node --test` for the helper scripts and
+`bash install/tests/install-sh.test.sh` when you touch `.github/` or `install/`
+(see [`AGENTS.md`](AGENTS.md) for the exact commands).
 
 The other surfaces have their own gates:
 
@@ -61,11 +66,15 @@ copy does not name a competing agent.
 
 ## Releases
 
-Releases are cut from a `v<version>` tag. The workflow builds `niki` for Linux
-x86_64, macOS arm64, macOS x86_64, and Windows x86_64, runs one real headless
-turn from each installed archive against a loopback provider, packs one archive
-per platform plus `SHA256SUMS`, and publishes the GitHub Release. A version that
-contains a hyphen is published as a pre-release. The steps and the release-notes
+Releases are cut from a `v<version>` tag (or a manual dispatch from
+`niki-agent`) after maintainer approval. The workflow runs the full Linux and
+native macOS/Windows gates plus a fail-closed `cargo deny`, builds `niki` for
+Linux x86_64, macOS arm64, macOS x86_64, and Windows x86_64, runs one real
+headless turn from each installed archive against a loopback provider, stages a
+draft release with `SHA256SUMS` and provenance attestations, verifies the hosted
+draft assets on every platform, promotes the release, and re-verifies the public
+release through the documented install commands. A version that contains a
+hyphen is published as a pre-release. The steps, gates and release-notes
 template are in [`.github/RELEASING.md`](.github/RELEASING.md).
 
 ## Where to start

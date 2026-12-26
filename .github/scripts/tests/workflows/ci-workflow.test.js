@@ -8,6 +8,7 @@
 // left instead of the machinery that left with it.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -122,11 +123,123 @@ test('every shipped platform runs the installed-binary turn', () => {
   }
 });
 
+function needsOf(jobText) {
+  const flow = listAt(jobText, 'needs', 4);
+  if (Array.isArray(flow)) return flow;
+  const single = valueAt(jobText, 'needs', 4);
+  return single ? [single] : [];
+}
+
 test('a failed platform build prevents publication', () => {
-  // The publish job needs the whole build matrix; a `failed` or `cancelled`
-  // leg must keep the release from being created.
+  // The release chain must be transitive: promotion only after hosted candidate
+  // verification, which only runs after the draft stage, which only runs after
+  // every platform build and every candidate gate.
+  const build = jobBlock(RELEASE_WORKFLOW, 'build');
+  const stage = jobBlock(RELEASE_WORKFLOW, 'stage');
+  const candidate = jobBlock(RELEASE_WORKFLOW, 'verify-candidate');
   const publish = jobBlock(RELEASE_WORKFLOW, 'release');
-  assert.ok(publish.includes('needs: build'));
-  assert.ok(!publish.includes('if: always()'),
-    'the publish job must not run after a failure');
+  const post = jobBlock(RELEASE_WORKFLOW, 'post-publish');
+  assert.deepEqual(
+    new Set(needsOf(build)),
+    new Set(['verify', 'deny', 'docs-site', 'site', 'platform-gates']),
+  );
+  assert.deepEqual(needsOf(stage), ['build']);
+  assert.deepEqual(needsOf(candidate), ['stage']);
+  assert.deepEqual(needsOf(publish), ['verify-candidate']);
+  assert.deepEqual(needsOf(post), ['release']);
+  for (const [id, job] of Object.entries({ build, stage, candidate, publish, post })) {
+    assert.ok(!job.includes('if: always()'),
+      `${id} must not run after a failure`);
+  }
+});
+
+test('release verification runs the full Linux gate, deny and both site checks', () => {
+  const verify = jobBlock(RELEASE_WORKFLOW, 'verify');
+  assert.ok(verify.includes('cargo fmt --all -- --check'));
+  assert.ok(verify.includes('cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings'));
+  assert.ok(verify.includes('cargo test -j 4 --workspace --locked --no-fail-fast'));
+  assert.ok(verify.includes('cargo +"$msrv" check --locked --workspace'));
+  assert.ok(verify.includes('node --test'));
+  assert.ok(verify.includes('install/tests/install-sh.test.sh'));
+  assert.ok(verify.includes('does not match rust/Cargo.toml'));
+  assert.ok(verify.includes('points at ${tag_commit}, not ${GITHUB_SHA}'));
+
+  const deny = jobBlock(RELEASE_WORKFLOW, 'deny');
+  assert.ok(deny.includes('command: check'));
+  assert.ok(deny.includes('arguments: --config rust/deny.toml'));
+  assert.ok(!/^\s*continue-on-error:/m.test(RELEASE_WORKFLOW),
+    'no release check may be advisory');
+
+  const docs = jobBlock(RELEASE_WORKFLOW, 'docs-site');
+  assert.ok(docs.includes('npm run check:brand'));
+  assert.ok(docs.includes('npm run build'));
+  const site = jobBlock(RELEASE_WORKFLOW, 'site');
+  for (const script of ['bun run typecheck', 'bun run check:brand', 'bun run check:changelog', 'bun run check:version', 'bun run build']) {
+    assert.ok(site.includes(script), `site release gate runs ${script}`);
+  }
+});
+
+test('release platform gates run native candidate tests and installer tests', () => {
+  const gates = jobBlock(RELEASE_WORKFLOW, 'platform-gates');
+  assert.ok(gates.includes('os: macos-26'));
+  assert.ok(gates.includes('os: macos-26-intel'));
+  assert.ok(gates.includes('os: windows-latest'));
+  assert.ok(gates.includes('cargo fmt --all -- --check'));
+  assert.ok(gates.includes('cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings'));
+  assert.ok(gates.includes('cargo test -j 4 --workspace --locked --no-fail-fast'));
+  assert.ok(gates.includes('cargo +"$msrv" check --locked --workspace'));
+  assert.ok(gates.includes('install/tests/install-ps1.test.ps1'));
+  assert.ok(gates.includes('shell: powershell'));
+  assert.ok(gates.includes('shell: pwsh'));
+});
+
+test('release stages a draft, verifies hosted assets, then promotes', () => {
+  const stage = jobBlock(RELEASE_WORKFLOW, 'stage');
+  assert.ok(stage.includes('draft: true'));
+  assert.ok(stage.includes('target_commitish: ${{ github.sha }}'));
+  assert.ok(stage.includes('fail_on_unmatched_files: true'));
+  assert.ok(stage.includes('artifacts/SHA256SUMS'));
+  assert.ok(stage.includes('actions/attest-build-provenance@'));
+
+  const candidate = jobBlock(RELEASE_WORKFLOW, 'verify-candidate');
+  assert.ok(candidate.includes('gh release download "v${VERSION}"'));
+  assert.ok(candidate.includes('gh attestation verify "$dl/$subject"'));
+  assert.ok(candidate.includes('--signer-workflow RavaniRoshan/niki/.github/workflows/niki-release.yml'));
+  assert.ok(candidate.includes('--source-digest "$SOURCE_DIGEST"'));
+  assert.ok(candidate.includes('--source-ref "$SOURCE_REF"'));
+  assert.ok(candidate.includes('--deny-self-hosted-runners'));
+  for (const os of ['ubuntu-latest', 'macos-26', 'macos-26-intel', 'windows-latest']) {
+    assert.ok(candidate.includes(`os: ${os}`), `hosted candidate verified on ${os}`);
+  }
+  assert.ok(candidate.includes('if [ "$installed_hash" != "$archive_hash" ]'));
+
+  const release = jobBlock(RELEASE_WORKFLOW, 'release');
+  assert.ok(release.includes('--draft=false'));
+  assert.ok(release.includes('if [ "$is_draft" != "true" ]'));
+});
+
+test('release post-publish uses the documented install commands and public bytes', () => {
+  const post = jobBlock(RELEASE_WORKFLOW, 'post-publish');
+  assert.ok(post.includes('curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh'));
+  assert.ok(post.includes('| NIKI_VERSION="$VERSION" bash'));
+  assert.ok(post.includes('$env:NIKI_VERSION = $env:VERSION'));
+  assert.ok(post.includes('irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex'));
+  assert.ok(post.includes('https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}'));
+  assert.ok(post.includes('gh attestation verify "$dl/$subject"'));
+  assert.ok(post.includes('installed binary does not match the public archive'));
+});
+
+test('every workflow pins third-party actions to a commit', () => {
+  const directory = path.join(ROOT, '.github', 'workflows');
+  const workflows = fs.readdirSync(directory).filter((name) => name.endsWith('.yml'));
+  assert.ok(workflows.length > 0);
+  for (const name of workflows) {
+    const text = readWorkflow(ROOT, name);
+    for (const line of text.split('\n')) {
+      if (!line.trim().startsWith('uses:')) continue;
+      const ref = line.trim().replace(/^uses:\s*/, '').split(/\s+#/)[0].trim();
+      if (ref.startsWith('./')) continue;
+      assert.match(ref, /@[0-9a-f]{40}$/, `${name}: ${line.trim()} is not pinned to a SHA`);
+    }
+  }
 });
