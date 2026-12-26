@@ -1813,6 +1813,20 @@ impl TranscriptCache {
         // Only appended rows and the streaming last row can differ from what
         // was counted: every earlier row is immutable until the epoch moves.
         let from = self.rows.len();
+        // The streaming row may have changed in the same frame that appended
+        // new rows (for example the final text delta plus the closing summary).
+        // Refresh it before counting the appended rows.
+        if from > 0 && from < rows.len() {
+            let previous = from - 1;
+            let fingerprint = Fingerprint::of(&rows[previous]);
+            if self.rows[previous].fingerprint != fingerprint {
+                self.rows[previous] = count_row(&rows[previous], width, glyphs);
+                self.invalidate_visible(previous);
+                // Its wrapped line count may have changed too, so the segment
+                // table must be rebuilt instead of extended.
+                self.planned = usize::MAX;
+            }
+        }
         for row in rows.iter().skip(from) {
             self.rows.push(count_row(row, width, glyphs));
         }
@@ -2899,6 +2913,98 @@ mod tests {
                 samples[samples.len() / 2]
             );
         }
+    }
+
+    #[test]
+    fn a_streamed_delta_in_the_same_frame_as_a_new_row_is_painted() {
+        let mut app = perf_app(0);
+        app.transcript.push_user("question");
+        app.transcript.push_assistant("ab");
+        let palette = app.palette;
+        let glyphs = app.marks();
+        let mut cache = TranscriptCache::default();
+        let paint = |cache: &mut TranscriptCache, app: &App| -> String {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache,
+                width: 80,
+                expanded: false,
+                glyphs,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            let total = layout.total();
+            layout
+                .window(0, total)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let first = paint(&mut cache, &app);
+        assert!(first.contains("⏺ ab"), "{first:?}");
+        // The final text delta and the summary row land in one frame: the
+        // previous last row changed while a new row was appended.
+        app.transcript.push_assistant("c");
+        app.transcript.push_summary("done");
+        let second = paint(&mut cache, &app);
+        assert!(
+            second.contains("abc"),
+            "missing final streamed character: {second:?}"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_final_delta_in_the_same_frame_as_a_new_row_updates_the_total() {
+        let mut app = perf_app(0);
+        app.transcript.push_user("question");
+        app.transcript.push_assistant(&"a".repeat(18));
+        let palette = app.palette;
+        let glyphs = app.marks();
+        let mut cache = TranscriptCache::default();
+        let paint = |cache: &mut TranscriptCache, app: &App| -> (usize, String) {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache,
+                width: 20,
+                expanded: false,
+                glyphs,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            let total = layout.total();
+            let text = layout
+                .window(0, total)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (total, text)
+        };
+        let (total_before, _) = paint(&mut cache, &app);
+        app.transcript.push_assistant("b");
+        app.transcript.push_summary("done");
+        let (total_after, text) = paint(&mut cache, &app);
+        assert_eq!(
+            total_after,
+            total_before + 3,
+            "delta wraps to a new line and the summary adds two lines: {text:?}"
+        );
+        assert!(text.contains("⏺ aaaaaaaaaaaaaaaaaa"), "{text:?}");
+        assert!(text.contains("\n  b"), "{text:?}");
+        assert!(text.contains("done"), "{text:?}");
     }
 
     #[test]
