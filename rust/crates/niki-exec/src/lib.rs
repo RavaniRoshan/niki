@@ -332,6 +332,16 @@ pub fn sandboxed_shell_command(
     cwd: &Path,
     root: &Path,
 ) -> Result<Command, SandboxError> {
+    let capability = restricted_capability();
+    if !capability.available {
+        return Err(SandboxError {
+            message: format!(
+                "the restricted profile cannot run here: {}; \
+                 refusing to run the command on the host",
+                capability.detail
+            ),
+        });
+    }
     let bwrap = bwrap_path().ok_or_else(|| SandboxError {
         message: "the restricted profile needs bubblewrap (`bwrap`) on PATH; \
                   refusing to run the command on the host"
@@ -743,48 +753,194 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "niki");
     }
 
-    /// A real denial matrix. Returns without asserting when bubblewrap is not
-    /// installed: the tool refuses in that case, and the phase report records
-    /// the missing capability rather than claiming enforcement.
+    /// Whether the dedicated sandbox job demands real confinement. When set, a
+    /// missing bubblewrap fails this test instead of returning early.
+    #[cfg(target_os = "linux")]
+    fn require_sandbox() -> bool {
+        std::env::var_os("NIKI_REQUIRE_SANDBOX")
+            .is_some_and(|value| !value.is_empty() && value != "0")
+    }
+
+    /// Whether any process on the host still carries `marker` in its argv.
+    #[cfg(target_os = "linux")]
+    fn descendant_alive(marker: &str) -> bool {
+        let needle = marker.as_bytes();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+                return false;
+            };
+            cmdline.windows(needle.len()).any(|window| window == needle)
+        })
+    }
+
+    /// A real denial matrix. When `NIKI_REQUIRE_SANDBOX` is set (the dedicated
+    /// CI sandbox job) a missing bubblewrap fails the test. Otherwise a
+    /// developer machine without bubblewrap records the missing capability
+    /// rather than claiming enforcement.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_restricted_profile_denies_outside_writes_and_network_but_allows_the_root() {
-        if !restricted_capability().available {
-            eprintln!("skipped: {}", restricted_capability().detail);
+        let capability = restricted_capability();
+        if !capability.available {
+            assert!(
+                !require_sandbox(),
+                "bubblewrap is required for this run but unavailable: {}",
+                capability.detail
+            );
+            eprintln!("skipped: {}", capability.detail);
             return;
         }
         let directory = tempfile::tempdir().expect("tempdir");
         let root = directory.path();
         let inside = root.join("inside.txt");
-        let outside = Path::new("/etc/niki-sandbox-test");
+        // `/var/tmp` is on the read-only host bind, unlike `/tmp` which the
+        // sandbox replaces with a private tmpfs, so a write there must fail.
+        let outside_directory = tempfile::Builder::new()
+            .prefix("niki-sandbox-outside-")
+            .tempdir_in("/var/tmp")
+            .expect("outside tempdir");
+        let outside = outside_directory.path().join("outside.txt");
+
+        // A loopback listener on the host is the network canary: the host can
+        // reach it, the private network namespace cannot, and it stays up.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        assert!(
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
+                .is_ok(),
+            "the host can reach the network canary"
+        );
+
+        // Under `/var/tmp` too, so the read-only host bind exposes these files
+        // and only the profile's secret-path masks hide them.
+        let home = tempfile::Builder::new()
+            .prefix("niki-sandbox-home-")
+            .tempdir_in("/var/tmp")
+            .expect("fake home");
+        std::fs::create_dir_all(home.path().join(".ssh")).expect("ssh");
+        std::fs::write(home.path().join(".ssh").join("id_rsa"), "ssh-canary").expect("key");
+        std::fs::write(home.path().join(".netrc"), "netrc-canary").expect("netrc");
+        std::fs::create_dir_all(home.path().join(".aws")).expect("aws");
+        std::fs::write(home.path().join(".aws").join("credentials"), "aws-canary")
+            .expect("aws credentials");
+
+        // `sleep` would drop a shell comment from its argv; python keeps the
+        // marker argument so the host-side scan can still see a live process.
+        let marker = format!("niki-sandbox-descendant-{}", std::process::id());
+        let probe_marker = format!("{marker}-probe");
+        let mut probe = Command::new("python3")
+            .args(["-c", "import time; time.sleep(30)", &probe_marker])
+            .spawn()
+            .expect("host probe");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !descendant_alive(&probe_marker) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let saw_probe = descendant_alive(&probe_marker);
+        let _ = probe.kill();
+        let _ = probe.wait();
+        assert!(
+            saw_probe,
+            "the descendant scan must see a live host process"
+        );
+
         let script = format!(
             "touch ./inside.txt && printf inside-ok; \
-             touch {} 2>/dev/null && printf outside-ok || printf outside-denied; \
+             touch '{outside}' 2>/dev/null && printf outside-ok || printf outside-denied; \
              printf ' '; \
-             python3 -c 'import socket;socket.create_connection((\"1.1.1.1\",53),2)' \
+             python3 -c 'import socket; socket.create_connection((\"{ip}\", {port}), 2)' \
                2>/dev/null && printf net-ok || printf net-denied; \
              printf ' '; \
-             [ -n \"$NIKI_SANDBOX_PROBE\" ] && printf env-leaked || printf env-clean",
-            outside.display()
+             [ -n \"$NIKI_SANDBOX_PROBE\" ] && printf env-leaked || printf env-clean; \
+             printf ' '; \
+             [ -n \"$NIKI_TEST_API_KEY\" ] && printf key-leaked || printf key-clean; \
+             printf ' '; \
+             if [ -n \"$(cat '{ssh}' 2>/dev/null)\" ]; then printf ssh-leaked; else printf ssh-hidden; fi; \
+             printf ' '; \
+             if [ -n \"$(cat '{netrc}' 2>/dev/null)\" ]; then printf netrc-leaked; else printf netrc-hidden; fi; \
+             printf ' '; \
+             if [ -n \"$(cat '{aws}' 2>/dev/null)\" ]; then printf aws-leaked; else printf aws-hidden; fi; \
+             printf ' '; \
+             python3 -c 'import subprocess; subprocess.Popen([\"python3\", \"-c\", \"import time; time.sleep(30)\", \"{marker}\"])' \
+               2>/dev/null && printf spawned || printf spawn-failed",
+            outside = outside.display(),
+            ip = address.ip(),
+            port = address.port(),
+            ssh = home.path().join(".ssh").join("id_rsa").display(),
+            netrc = home.path().join(".netrc").display(),
+            aws = home.path().join(".aws").join("credentials").display(),
+            marker = marker,
         );
-        let mut command =
-            shell_command_for(Profile::Restricted, &script, root, root).expect("sandbox");
+        let args = bwrap_args_with(
+            root,
+            root,
+            Some(home.path()),
+            std::env::vars_os(),
+            std::env::vars_os(),
+        );
+        let mut command = Command::new(bwrap_path().expect("bwrap"));
+        command.args(args).arg("/bin/sh").arg("-c").arg(&script);
         command.env("NIKI_SANDBOX_PROBE", "secret");
+        command.env("NIKI_TEST_API_KEY", "sk-canary");
         let output = command.output().expect("runs");
         let text = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
         assert!(
-            text.contains("env-clean"),
-            "{text} / {}",
-            String::from_utf8_lossy(&output.stderr)
+            output.status.success(),
+            "the sandboxed shell failed: {text} / {errors}"
         );
-        assert!(text.contains("inside-ok"), "{text}");
-        assert!(text.contains("outside-denied"), "{text}");
-        assert!(text.contains("net-denied"), "{text}");
+        for wanted in [
+            "inside-ok",
+            "outside-denied",
+            "net-denied",
+            "env-clean",
+            "key-clean",
+            "ssh-hidden",
+            "netrc-hidden",
+            "aws-hidden",
+            "spawned",
+        ] {
+            assert!(text.contains(wanted), "missing {wanted}: {text} / {errors}");
+        }
         assert!(
             inside.exists(),
             "the workspace write is visible to the host"
         );
         assert!(!outside.exists(), "the outside write never landed");
+        assert!(
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
+                .is_ok(),
+            "the network canary is still reachable from the host"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while descendant_alive(&marker) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            !descendant_alive(&marker),
+            "a sandboxed descendant outlived its sandbox"
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn the_restricted_profile_is_refused_off_linux() {
+        assert!(!restricted_capability().available);
+        let error = shell_command_for(
+            Profile::Restricted,
+            "printf niki",
+            Path::new("."),
+            Path::new("."),
+        )
+        .expect_err("the restricted profile is Linux-only");
+        assert!(
+            error.message.contains("Linux only") && error.message.contains("refusing"),
+            "{error}"
+        );
     }
     #[test]
     fn registered_secret_values_are_redacted_from_messages() {

@@ -152,10 +152,30 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
+      - name: Install bubblewrap and lift the user-namespace restriction for this gate
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bwrap --version
+          # Ubuntu 24.04 restricts unprivileged user namespaces by default. This
+          # gate lifts the restriction for this job only so the restricted
+          # profile and Chromium's own sandbox are genuinely enforced.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          # Verify the capability before the test suite; NIKI_REQUIRE_SANDBOX=1
+          # makes the restricted-profile test fail rather than skip.
+          bwrap --unshare-net --ro-bind / / --tmpfs /tmp -- /bin/true
+
       - name: Rust gate
         working-directory: rust
         env:
           NIKI_PREVIEW_NO_SANDBOX: "1"
+          NIKI_REQUIRE_SANDBOX: "1"
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
@@ -167,6 +187,25 @@ jobs:
           echo "declared rust-version: $msrv"
           rustup toolchain install "$msrv" --profile minimal
           cargo +"$msrv" check --locked --workspace
+
+      - name: Preview browser with its own sandbox
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          if ! command -v google-chrome-stable >/dev/null 2>&1 \
+            && ! command -v google-chrome >/dev/null 2>&1 \
+            && ! command -v chromium >/dev/null 2>&1 \
+            && ! command -v chromium-browser >/dev/null 2>&1; then
+            echo "::error::no Chromium-family browser is installed for the sandboxed preview tests"
+            exit 1
+          fi
+          # No NIKI_PREVIEW_NO_SANDBOX: the browser must start with its sandbox.
+          log="$(mktemp)"
+          cargo test -j 4 -p niki-preview --locked -- --nocapture 2>&1 | tee "$log"
+          if grep -q '^skipped: ' "$log"; then
+            echo "::error::the preview browser test skipped; the sandboxed browser must run"
+            exit 1
+          fi
 
       - name: "🟢 Set up Node for the helper and installer tests"
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

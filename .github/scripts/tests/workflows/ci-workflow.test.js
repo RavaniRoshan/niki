@@ -25,11 +25,11 @@ const ROOT = path.resolve(__dirname, '../../../..');
 const CI_WORKFLOW = readWorkflow(ROOT, 'ci.yml');
 const RELEASE_WORKFLOW = readWorkflow(ROOT, 'niki-release.yml');
 
-test('ci runs the rust, deny and platform jobs plus an aggregate', () => {
+test('ci runs the rust, deny, platform and sandbox jobs plus an aggregate', () => {
   // A missing job means `CI Success` can never be satisfied.
   assert.deepEqual(
     new Set(jobIds(CI_WORKFLOW)),
-    new Set(['rust', 'deny', 'platforms', 'ci_success']),
+    new Set(['rust', 'deny', 'platforms', 'sandbox', 'ci_success']),
   );
 });
 
@@ -75,16 +75,38 @@ test('rust job runs the workspace gate', () => {
   );
 });
 
+test('the dedicated sandbox job proves containment instead of skipping', () => {
+  const job = jobBlock(CI_WORKFLOW, 'sandbox');
+  assert.ok(job.includes('runs-on: ubuntu-latest'));
+  assert.ok(job.includes('apt-get install -y bubblewrap'));
+  assert.ok(job.includes('kernel.apparmor_restrict_unprivileged_userns=0'));
+  // The capability is proven before any test runs.
+  const preflight = job.indexOf('bwrap --unshare-net --ro-bind / / --tmpfs /tmp -- /bin/true');
+  const execTest = job.indexOf('cargo test -j 4 -p niki-exec --locked');
+  assert.ok(preflight > 0 && execTest > preflight,
+    'bubblewrap is verified before the restricted-profile test runs');
+  assert.ok(job.includes('NIKI_REQUIRE_SANDBOX: "1"'),
+    'a missing bubblewrap must fail the containment test, not skip it');
+  assert.ok(job.includes('cargo test -j 4 -p niki-preview --locked'),
+    'the preview tests run in the sandbox job');
+  assert.ok(job.includes('grep -q \'^skipped: \''),
+    'a skipped browser test fails the sandbox job');
+  assert.ok(!job.includes('NIKI_PREVIEW_NO_SANDBOX'),
+    'the sandbox job keeps the browser sandbox enabled');
+});
+
 test('success gate fails on any result but success', () => {
   // The aggregate must not pass on `cancelled`, `skipped`, or `failure`.
   const job = jobBlock(CI_WORKFLOW, 'ci_success');
-  assert.deepEqual(listAt(job, 'needs', 4), ['rust', 'deny', 'platforms']);
+  assert.deepEqual(listAt(job, 'needs', 4), ['rust', 'deny', 'platforms', 'sandbox']);
   assert.equal(valueAt(job, 'if', 4), 'always()');
   const run = literalAt(job, 'run', 8);
   assert.ok(run.includes('"$RUST_RESULT" != "success"'));
   assert.ok(run.includes('"$DENY_RESULT" != "success"'));
   assert.ok(run.includes('"$PLATFORMS_RESULT" != "success"'),
     'a failed platform job must fail the aggregate, not pass advisory');
+  assert.ok(run.includes('"$SANDBOX_RESULT" != "success"'),
+    'a failed sandbox job must fail the aggregate');
 });
 
 test('no job targets a removed package', () => {
@@ -163,6 +185,11 @@ test('release verification runs the full Linux gate, deny and both site checks',
   assert.ok(verify.includes('install/tests/install-sh.test.sh'));
   assert.ok(verify.includes('does not match rust/Cargo.toml'));
   assert.ok(verify.includes('points at ${tag_commit}, not ${GITHUB_SHA}'));
+  assert.ok(verify.includes('apt-get install -y bubblewrap'));
+  assert.ok(verify.includes('NIKI_REQUIRE_SANDBOX: "1"'));
+  assert.ok(verify.includes('Preview browser with its own sandbox'));
+  assert.ok(verify.includes('cargo test -j 4 -p niki-preview --locked'));
+  assert.ok(verify.includes('grep -q \'^skipped: \''));
 
   const deny = jobBlock(RELEASE_WORKFLOW, 'deny');
   assert.ok(deny.includes('command: check'));
