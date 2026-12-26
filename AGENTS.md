@@ -205,7 +205,7 @@ attestation per archive, and publishes.
   directly on `niki-agent`: branch, open a PR, let CI pass, squash-merge with
   `--delete-branch`, then update `niki-agent` with `git pull --ff-only`.
 - When a feature ships, add it to the **Shipped** list of the roadmap issue
-  [#114](https://github.com/RavaniRoshan/niki-agent/issues/114) and to
+  [#114](https://github.com/RavaniRoshan/niki/issues/114) and to
   `CHANGELOG.md` under `## [Unreleased]`.
 - Keep the pull request focused. Fix what the task asks for; mention unrelated
   problems instead of fixing them in the same PR.
