@@ -622,6 +622,67 @@ mod tests {
     }
 
     #[test]
+    fn repeated_concurrent_rounds_never_lose_a_provider() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let directory = tempdir();
+        let path = directory.path().join("credentials.toml");
+        let rounds = 4u32;
+        let writers = 8u32;
+        for round in 0..rounds {
+            let barrier = Arc::new(Barrier::new(writers as usize + 1));
+            let stop = Arc::new(AtomicBool::new(false));
+            let reader = {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    while !stop.load(Ordering::Relaxed) {
+                        let seen = load(&path);
+                        assert!(
+                            seen.values().all(|value| value.starts_with("key-")),
+                            "a reader saw a partial file: {seen:?}"
+                        );
+                    }
+                })
+            };
+            let handles: Vec<_> = (0..writers)
+                .map(|index| {
+                    let path = path.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        set(
+                            &path,
+                            &format!("round{round}_provider{index}"),
+                            &format!("key-{round}-{index}"),
+                        )
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().expect("thread").expect("set");
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().expect("reader");
+        }
+        let keys = load(&path);
+        for round in 0..rounds {
+            for index in 0..writers {
+                assert_eq!(
+                    keys.get(&format!("round{round}_provider{index}"))
+                        .map(String::as_str),
+                    Some(format!("key-{round}-{index}").as_str()),
+                    "{keys:?}"
+                );
+            }
+        }
+        assert!(leftovers(directory.path()).is_empty());
+    }
+
+    #[test]
     fn a_stale_lock_from_a_dead_writer_is_recovered() {
         let directory = tempdir();
         let path = directory.path().join("credentials.toml");
