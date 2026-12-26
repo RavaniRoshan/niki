@@ -2069,3 +2069,285 @@ fn a_config_permissions_cap_narrows_a_headless_run() {
     let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
     assert_eq!(value["mode"], "manual", "the configured cap wins");
 }
+
+#[test]
+fn auto_mode_refuses_a_local_check_in_an_untrusted_workspace_until_trusted() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let config = config_dir.path().join("config.toml");
+
+    let (base_url, seen) = serve(vec![
+        shell_command_turn("cargo fmt --all -- --check"),
+        answer_turn(),
+    ]);
+    write_config(&config, &base_url);
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "check the formatting",
+            "--mode",
+            "auto",
+            "--output-format",
+            "json",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    let blocked = value["blocked_actions"]
+        .as_array()
+        .expect("blocked_actions is an array");
+    assert_eq!(blocked.len(), 1, "{stdout}");
+    assert_eq!(blocked[0]["tool"], "shell");
+    assert_eq!(blocked[0]["action"], "cargo fmt --all -- --check");
+    assert_eq!(blocked[0]["mode"], "auto");
+    assert_eq!(blocked[0]["reason"], "consent_unavailable");
+    {
+        let requests = seen.lock().expect("lock");
+        assert!(
+            requests[1].contains("not trusted for unattended checks"),
+            "the model reads why the check was refused: {}",
+            requests[1]
+        );
+    }
+
+    trust_workspace(home.path(), workspace.path());
+    let (base_url, seen) = serve(vec![
+        shell_command_turn("cargo fmt --all -- --check"),
+        answer_turn(),
+    ]);
+    write_config(&config, &base_url);
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .args([
+            "-n",
+            "check the formatting",
+            "--mode",
+            "auto",
+            "--output-format",
+            "json",
+            "--quiet",
+        ])
+        .arg("--config")
+        .arg(&config)
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_TEST_KEY", "test-key")
+        .env("NIKI_HOME", home.path())
+        .output()
+        .expect("run niki");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status.code()
+    );
+    let value: Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    let blocked = value["blocked_actions"]
+        .as_array()
+        .expect("blocked_actions is an array");
+    assert!(
+        blocked.is_empty(),
+        "a trusted workspace runs the check unattended: {stdout}"
+    );
+    let requests = seen.lock().expect("lock");
+    assert!(
+        !requests[1].contains("not trusted for unattended checks"),
+        "{}",
+        requests[1]
+    );
+}
+
+struct AcpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next_id: u64,
+    permissions: Vec<Value>,
+}
+
+impl AcpSession {
+    fn start(config: &Path, root: &Path, home: &Path) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_niki"))
+            .args(["--acp", "--mode", "auto", "--quiet"])
+            .arg("--config")
+            .arg(config)
+            .arg("--root")
+            .arg(root)
+            .env("NIKI_TEST_KEY", "test-key")
+            .env("NIKI_HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start niki --acp");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if sender.send(trimmed.to_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+            next_id: 0,
+            permissions: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, frame: Value) {
+        use std::io::Write;
+        let mut bytes = serde_json::to_vec(&frame).expect("frame");
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).expect("write frame");
+        self.stdin.flush().expect("flush frame");
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }));
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("no answer to {method} within 30s"));
+            let frame: Value = serde_json::from_str(&line)
+                .unwrap_or_else(|error| panic!("not JSON: {line:?} ({error})"));
+            if frame["method"] == json!("session/request_permission") {
+                self.permissions.push(frame.clone());
+                let request_id = frame["id"].clone();
+                self.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "outcome": { "outcome": "selected", "optionId": "reject" },
+                    },
+                }));
+                continue;
+            }
+            if frame.get("method").is_some() {
+                continue;
+            }
+            if frame["id"] == json!(id) {
+                return frame;
+            }
+        }
+    }
+
+    fn prompt(&mut self, cwd: &Path, text: &str) -> Value {
+        let init = self.call("initialize", json!({ "protocolVersion": 1 }));
+        assert!(init["result"].is_object(), "{init}");
+        let created = self.call(
+            "session/new",
+            json!({ "cwd": cwd.to_str().expect("utf-8"), "mcpServers": [] }),
+        );
+        let session = created["result"]["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        self.call(
+            "session/prompt",
+            json!({
+                "sessionId": session,
+                "prompt": [{ "type": "text", "text": text }],
+            }),
+        )
+    }
+}
+
+impl Drop for AcpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn acp_asks_before_a_local_check_in_an_untrusted_workspace_until_trusted() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config_dir = tempfile::tempdir().expect("config");
+    let home = tempfile::tempdir().expect("home");
+    let config = config_dir.path().join("config.toml");
+
+    let (base_url, seen) = serve(vec![
+        shell_command_turn("cargo fmt --all -- --check"),
+        answer_turn(),
+    ]);
+    write_config(&config, &base_url);
+    let mut session = AcpSession::start(&config, workspace.path(), home.path());
+    let response = session.prompt(workspace.path(), "check the formatting");
+    assert!(response["result"].is_object(), "{response}");
+    assert_eq!(
+        session.permissions.len(),
+        1,
+        "an untrusted local check reaches the editor for permission: {:?}",
+        session.permissions
+    );
+    let requests = seen.lock().expect("lock");
+    assert_eq!(requests.len(), 2, "the turn continued after the refusal");
+    assert!(
+        requests[1].contains("not approved"),
+        "the model read the rejection: {}",
+        requests[1]
+    );
+    drop(requests);
+
+    trust_workspace(home.path(), workspace.path());
+    let (base_url, seen) = serve(vec![
+        shell_command_turn("cargo fmt --all -- --check"),
+        answer_turn(),
+    ]);
+    write_config(&config, &base_url);
+    let mut session = AcpSession::start(&config, workspace.path(), home.path());
+    let response = session.prompt(workspace.path(), "check the formatting");
+    assert!(response["result"].is_object(), "{response}");
+    assert!(
+        session.permissions.is_empty(),
+        "a trusted workspace runs the check without asking: {:?}",
+        session.permissions
+    );
+    let requests = seen.lock().expect("lock");
+    assert_eq!(requests.len(), 2, "the tool ran and the model answered");
+    assert!(
+        requests[1].contains("\"role\":\"tool\""),
+        "the check was dispatched: {}",
+        requests[1]
+    );
+    assert!(
+        !requests[1].contains("not approved"),
+        "the check was not refused: {}",
+        requests[1]
+    );
+}

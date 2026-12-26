@@ -51,8 +51,18 @@ the approval policy below.
   allow-list: a shell command, a write, an edit, a delete, or a mutating MCP
   tool.
 - **Auto** runs shell commands that match the allow-list and writes whose path
-  resolves inside the workspace; everything else asks.
+  resolves inside the workspace; a classified local `cargo` check runs
+  unattended only when the workspace is trusted or the restricted sandbox is
+  active, and everything else asks.
 - **YOLO** runs every action the policy does not refuse, without asking.
+- **Classified local checks need trust or the restricted sandbox.** Building or
+  testing runs the workspace's own build scripts, proc macros and tests, so
+  Auto runs a classified `cargo` check unattended only when `niki trust` has
+  recorded the workspace or the shell runs inside the Linux restricted sandbox
+  with bubblewrap available (which confines the whole shell process tree).
+  Otherwise it asks, an explicit allow-list entry still permits it, and a
+  headless run refuses it with `blocked_actions`. A `!` line runs on the host
+  outside the sandbox, so only trust opens the gate for it.
 - **Built-in writes are gated.** `write_file` and `edit_file` go through the
   same approval callback as a shell command; an approved write rule re-checks
   the workspace boundary on every call.
@@ -103,7 +113,7 @@ mode.
 | --- | --- |
 | Built-in reads | `read_file`, `list_dir`, `grep` and `glob` run inside the workspace root in every approval mode; they change nothing. |
 | File edits | `write_file` and `edit_file` ask in Manual and Auto (Auto runs a workspace write unattended), run in YOLO, and are refused in every mode under `--read-only`. A read-only session is not offered the write tools at all. |
-| Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it; Auto allows a listed command or a classified simple local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build` with safe flags) and asks otherwise; YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is. |
+| Shell commands | A command the model generated is approved as a line: Manual asks unless the allow-list names it; Auto allows a listed command, or a classified simple local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build` with safe flags) only when the workspace is trusted or the restricted sandbox is active, and asks otherwise; YOLO runs what the policy does not refuse. A `!` line you type runs as you, on the host, whatever the configured profile is; its classified local check runs unattended only in a trusted workspace. |
 | Network research | `web_fetch` and `web_search` go through the approval callback in Manual and Auto and run in YOLO. |
 | Integrations | An MCP tool the server did not declare read-only meets the same approval callback; a read-only one does not. A server's `readOnlyHint` is trusted as declared, so a mislabelled mutating tool runs without asking. |
 | Model provider | Your prompt, the context Niki assembles, and tool results. |

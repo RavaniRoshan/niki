@@ -6810,3 +6810,104 @@ fn d10_saved_recap_restores_on_reopen_without_model_calls() {
     assert!(!next.planner.is_live());
     assert!(!next.goal.active());
 }
+
+#[test]
+fn a_bang_local_check_in_auto_asks_until_the_workspace_is_trusted() {
+    let mut app = app();
+    app.status.mode = Mode::Auto;
+    type_text(&mut app, "!cargo fmt --all -- --check");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let last = app.transcript.rows().last().cloned().expect("row");
+    assert_eq!(last.kind, RowKind::Error);
+    assert!(
+        last.text.contains("not trusted for unattended checks"),
+        "{}",
+        last.text
+    );
+
+    let mut asked = self::app();
+    asked.status.mode = Mode::Auto;
+    asked.set_approver(true);
+    type_text(&mut asked, "!cargo fmt --all -- --check");
+    assert_eq!(press(&mut asked, KeyCode::Enter), None);
+    let boundary = match &asked.modal {
+        Some(Modal::Approval(modal)) => modal.boundary().expect("boundary").to_owned(),
+        other => panic!("expected an approval modal, got {other:?}"),
+    };
+    assert!(
+        boundary.contains("workspace not trusted"),
+        "the dialog says why Auto asked: {boundary}"
+    );
+    assert_eq!(
+        press(&mut asked, KeyCode::Char('y')),
+        Some(Command::Shell("cargo fmt --all -- --check".to_owned()))
+    );
+
+    let mut trusted = self::app();
+    trusted.status.mode = Mode::Auto;
+    trusted.set_workspace_trust_query(|| true);
+    type_text(&mut trusted, "!cargo fmt --all -- --check");
+    assert_eq!(
+        press(&mut trusted, KeyCode::Enter),
+        Some(Command::Shell("cargo fmt --all -- --check".to_owned())),
+        "a trusted workspace runs the guarded check without asking"
+    );
+}
+
+#[test]
+fn a_bang_local_check_follows_a_mid_session_trust_change() {
+    let mut app = app();
+    app.status.mode = Mode::Auto;
+    let trusted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let query_state = Arc::clone(&trusted);
+    app.set_workspace_trust_query(move || query_state.load(std::sync::atomic::Ordering::SeqCst));
+
+    type_text(&mut app, "!cargo test");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(
+        app.transcript.rows().last().map(|row| row.kind),
+        Some(RowKind::Error)
+    );
+
+    trusted.store(true, std::sync::atomic::Ordering::SeqCst);
+    type_text(&mut app, "!cargo test");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::Shell("cargo test".to_owned())),
+        "the next gated line reads the new trust state"
+    );
+}
+
+#[test]
+fn a_command_approval_dialog_says_when_auto_asked_for_trust_reasons() {
+    let mut app = app();
+    app.status.mode = Mode::Auto;
+    app.request_approval(ApprovalRequest::command(
+        "cargo test --workspace --locked",
+        Mode::Auto,
+    ));
+    let boundary = match &app.modal {
+        Some(Modal::Approval(modal)) => modal.boundary().expect("boundary").to_owned(),
+        other => panic!("expected an approval modal, got {other:?}"),
+    };
+    assert!(
+        boundary.contains("workspace not trusted"),
+        "the dialog says why Auto asked: {boundary}"
+    );
+}
+
+#[test]
+fn a_bang_local_check_asks_even_under_the_restricted_profile() {
+    let mut app = app();
+    app.status.mode = Mode::Auto;
+    app.set_execution(niki_exec::Profile::Restricted);
+    app.set_approver(true);
+    type_text(&mut app, "!cargo test");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let boundary = match &app.modal {
+        Some(Modal::Approval(modal)) => modal.boundary().expect("boundary").to_owned(),
+        other => panic!("expected an approval modal, got {other:?}"),
+    };
+    assert!(boundary.contains("does not use the sandbox"), "{boundary}");
+    assert!(boundary.contains("workspace not trusted"), "{boundary}");
+}

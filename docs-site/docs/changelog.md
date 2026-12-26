@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e824ce39782d3f641929e546345f6cf38a5231c5a3f28c87796a1af2bc2d53ef
+  source-sha256: 1c6a8d84244bc704dc8bdbb76657b456b08159972c2b57409c1129a7735fbdb3
 -->
 # Changelog
 
@@ -121,6 +121,18 @@ The product is a single Rust binary, distributed as one archive per platform.
   README, keymap, UI and Duo documentation describe the guarded-Auto default,
   recipient switching, goal evidence, and the opt-in live planner worker and
   bounded decision router.
+
+### Security
+
+- Guarded Auto no longer runs classified local `cargo` checks unattended from
+  command syntax alone. A build or test executes the workspace's own code, so
+  Auto now asks unless the workspace is trusted (`niki trust`) or the shell
+  runs inside the Linux restricted sandbox with bubblewrap available. Manual
+  keeps asking regardless of the gate, YOLO is unchanged, an explicit
+  allow-list entry still permits the exact command, headless refuses with a
+  `blocked_actions` entry naming the reason, and the TUI approval prompt says
+  why Auto asked. A `!` line runs on the host outside the sandbox, so only
+  trust opens the gate for it.
 
 ## [2.11.0-beta.1] - 2026-12-16
 

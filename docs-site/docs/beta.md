@@ -120,7 +120,9 @@ These are understood and not yet fixed in a release:
   under a dedicated user when you need a hard boundary. `--sandbox restricted`
   puts the `shell` tool inside a Linux bubblewrap sandbox; hooks, MCP servers,
   file tools and `!` stay on the host. Auto's classifier recognises only simple
-  local `cargo` checks, not arbitrary commands.
+  local `cargo` checks, not arbitrary commands, and runs one unattended only in
+  a trusted workspace or under the restricted sandbox; `!` lines open that gate
+  only through trust because they run on the host.
 - `--read-only` refuses the file tools' writes. A shell command still follows
   the mode and the allow-list, so a read-only session that must not run a
   writing command needs `--mode manual` with a narrow allow-list. An MCP tool

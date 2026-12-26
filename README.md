@@ -27,8 +27,9 @@ One native binary, eleven providers, sessions on your disk.
 Niki runs in your terminal. You describe a change; it reads the repository,
 proposes an edit or a command, and asks before anything the active policy does
 not allow. Guarded Auto is the default: workspace edits, allow-listed commands
-and simple classified local `cargo` checks run without asking, and everything
-else waits for your answer. Approve once, allow it for the session, or refuse —
+and simple classified local `cargo` checks in a trusted workspace or under the
+restricted sandbox run without asking, and everything else waits for your
+answer. Approve once, allow it for the session, or refuse —
 and the model is told what you decided, so the turn continues instead of dying.
 
 Press `F4` and the change view opens beside the conversation: every file the
@@ -101,8 +102,9 @@ today only by building from source. See [Beta](#beta).
   overrides a self-reported success, and finite brakes stop repeated failure,
   incomplete turns and non-progress. The goal survives a restart.
 - **Guarded Auto is the default.** Workspace edits, allow-listed commands and
-  simple classified local `cargo` checks run without asking; everything else
-  asks. Configured and project policy layers can only narrow the mode.
+  simple classified local `cargo` checks (in a trusted workspace or under the
+  restricted sandbox) run without asking; everything else asks. Configured and
+  project policy layers can only narrow the mode.
 - **A workspace you can see.** Resizable panes and an activity dock, inspector
   tabs with split diffs and in-place search, concurrent sessions via `/side`,
   clickable transcript paths, in-memory `recall`, `niki mcp` CLI management and
@@ -226,11 +228,14 @@ mode.
 | Mode | What runs without asking first |
 | --- | --- |
 | Manual | Every gated action asks, except shell commands on the allow-list. |
-| Auto (default) | Allow-listed shell commands, writes inside the workspace and simple classified local `cargo` checks run; everything else asks. |
+| Auto (default) | Allow-listed shell commands, writes inside the workspace, and simple classified local `cargo` checks in a trusted workspace or under the restricted sandbox run; everything else asks. |
 | YOLO | Everything the policy allows runs unsupervised. |
 
 Guarded Auto is the default across the app, headless runs and ACP sessions.
-Explicit `--mode`, `[permissions].mode` in config and `.niki/permissions.toml`
+Building or testing executes the workspace's own code, so an untrusted host
+workspace asks before a classified local check and a headless run refuses it;
+`niki trust` or the Linux restricted sandbox opens that gate. Explicit
+`--mode`, `[permissions].mode` in config and `.niki/permissions.toml`
 in the workspace combine through one resolver: the configured and project
 layers are caps that can only narrow the mode, never elevate it, and a
 malformed project file warns and stays at Manual.

@@ -8,7 +8,10 @@ use niki_hooks::{
     AgentOrigin, HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall,
     TurnEnd, UserPrompt,
 };
-use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
+use niki_policy::{
+    AllowList, Decision, LocalCheckGate, Mode, ProgramAllow, WriteAccess, classify_local_check,
+    decide,
+};
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
     ChatRequest, Image, Message, Provider, ProviderError, ReasoningEffort, Role, StopReason,
@@ -129,6 +132,10 @@ pub struct Agent {
     config: AgentConfig,
     mode: Mode,
     allow: AllowList,
+    /// Whether Auto may run guarded local checks unattended. Evaluated per
+    /// command, so a trust grant recorded mid-session takes effect without
+    /// rebuilding the agent. Defaults to asking.
+    local_check_gate: Arc<dyn Fn() -> LocalCheckGate + Send + Sync>,
     /// Whether the file tools may write, independent of the mode.
     writes: WriteAccess,
     /// Actions the person allowed for the rest of this session. Cleared by
@@ -181,6 +188,7 @@ impl Agent {
             config,
             mode: Mode::default(),
             allow: AllowList::parse(""),
+            local_check_gate: Arc::new(|| LocalCheckGate::Ask),
             writes: WriteAccess::default(),
             session_allow: SessionAllow::default(),
             approver: None,
@@ -233,6 +241,22 @@ impl Agent {
     pub fn with_policy(mut self, mode: Mode, allow: AllowList) -> Self {
         self.mode = mode;
         self.allow = allow;
+        self
+    }
+
+    /// Install the gate that lets Auto run guarded local checks unattended.
+    ///
+    /// A classified `cargo test`/`build`/`check`/`clippy`/`fmt` line builds or
+    /// tests workspace code. The host opens the gate only for a trusted
+    /// workspace or a verified restricted sandbox that confines the whole
+    /// process tree; the default asks, so an agent built without a host
+    /// policy never runs repository code on its own.
+    #[must_use]
+    pub fn with_local_check_gate(
+        mut self,
+        gate: impl Fn() -> LocalCheckGate + Send + Sync + 'static,
+    ) -> Self {
+        self.local_check_gate = Arc::new(gate);
         self
     }
 
@@ -1635,7 +1659,8 @@ impl Agent {
     }
 
     async fn gate_command(&mut self, command: &str) -> Result<(), String> {
-        match decide(self.mode, &self.allow, command) {
+        let local_checks = (self.local_check_gate)();
+        match decide(self.mode, &self.allow, command, local_checks) {
             Decision::Allow => Ok(()),
             Decision::Ask if self.session_allow.commands.permits(command) => Ok(()),
             Decision::Ask => {
@@ -1649,6 +1674,19 @@ impl Agent {
                 match self.ask(request).await {
                     None => {
                         self.blocked_actions.push(blocked);
+                        if self.mode == Mode::Auto
+                            && local_checks == LocalCheckGate::Ask
+                            && classify_local_check(command).is_some()
+                        {
+                            return Err(format!(
+                                "refused: `{command}` builds or tests this workspace's own code, \
+                                 which is not trusted for unattended checks, and this run has \
+                                 nobody to ask (mode: auto). Trust the workspace with \
+                                 `niki trust`, use the restricted sandbox (`--sandbox restricted`, \
+                                 Linux with bubblewrap), add the command to the allow-list, or \
+                                 set the mode to yolo."
+                            ));
+                        }
                         Err(format!(
                             "refused: `{command}` needs approval and this run has nobody to ask \
                              (mode: {}). Set the mode to yolo, add the command to the allow-list, \

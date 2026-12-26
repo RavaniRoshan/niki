@@ -1744,3 +1744,177 @@ async fn a_rebuilt_agent_keeps_the_session_restrictions() {
         }
     }
 }
+
+/// A workspace-trust or sandbox gate that a test can flip while one agent
+/// lives, the way `/trust` opens the gate mid-session.
+struct Toggle {
+    open: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Toggle {
+    fn closed() -> Self {
+        Self {
+            open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    fn handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.open)
+    }
+}
+
+#[tokio::test]
+async fn auto_mode_asks_for_a_local_check_until_the_gate_opens() {
+    use niki_policy::LocalCheckGate;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        // First turn: the gate is closed, so the local check is refused with
+        // nobody to ask.
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("blocked"),
+        // Second turn: the gate opens mid-session, so the same line runs
+        // without an approval prompt.
+        tool_turn(
+            "call-2",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("ran"),
+    ]);
+    let toggle = Toggle::closed();
+    let state = toggle.handle();
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Auto, AllowList::parse(""))
+        .with_local_check_gate(move || {
+            if state.load(std::sync::atomic::Ordering::SeqCst) {
+                LocalCheckGate::Allow
+            } else {
+                LocalCheckGate::Ask
+            }
+        });
+
+    agent.run("check it", &mut |_| {}).await.expect("run");
+    let refusal = agent.messages()[2].content.clone();
+    assert!(
+        refusal.contains("not trusted for unattended checks"),
+        "{refusal}"
+    );
+    assert_eq!(agent.blocked_actions().len(), 1);
+    assert_eq!(agent.blocked_actions()[0].reason, "consent_unavailable");
+
+    toggle
+        .handle()
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    agent.run("check it", &mut |_| {}).await.expect("run");
+    let result = agent
+        .messages()
+        .iter()
+        .find(|message| {
+            message.role == Role::Tool && message.tool_call_id.as_deref() == Some("call-2")
+        })
+        .expect("second tool result")
+        .content
+        .clone();
+    assert!(
+        !result.contains("not trusted for unattended checks"),
+        "the open gate dispatched the check: {result}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_gate_sends_the_local_check_to_the_approver() {
+    use niki_policy::LocalCheckGate;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("denied"),
+    ]);
+    let (approver, seen) = approver(niki_agent::Approval::Deny);
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Auto, AllowList::parse(""))
+        .with_local_check_gate(|| LocalCheckGate::Ask)
+        .with_approver(approver);
+
+    agent.run("check it", &mut |_| {}).await.expect("run");
+
+    let requests = seen.lock().expect("lock");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].command, "cargo fmt --all -- --check");
+    assert_eq!(requests[0].mode, Mode::Auto);
+}
+
+#[tokio::test]
+async fn the_open_gate_does_not_loosen_manual_or_touch_yolo() {
+    use niki_policy::LocalCheckGate;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("manual"),
+    ]);
+    let (manual_approver, seen) = approver(niki_agent::Approval::Deny);
+    let mut manual = agent(provider, dir.path(), config())
+        .with_policy(Mode::Manual, AllowList::parse(""))
+        .with_local_check_gate(|| LocalCheckGate::Allow)
+        .with_approver(manual_approver);
+    manual.run("check it", &mut |_| {}).await.expect("run");
+    assert_eq!(seen.lock().expect("lock").len(), 1, "Manual still asks");
+
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-2",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("yolo"),
+    ]);
+    let (yolo_approver, asked) = approver(niki_agent::Approval::Deny);
+    let mut yolo = agent(provider, dir.path(), config())
+        .with_policy(Mode::Yolo, AllowList::parse(""))
+        .with_local_check_gate(|| LocalCheckGate::Ask)
+        .with_approver(yolo_approver);
+    yolo.run("check it", &mut |_| {}).await.expect("run");
+    assert_eq!(
+        asked.lock().expect("lock").len(),
+        0,
+        "YOLO runs without asking whatever the gate says"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_built_without_a_gate_refuses_local_checks_by_default() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"cargo fmt --all -- --check"}"#,
+        ),
+        text_turn("blocked"),
+    ]);
+    let mut agent =
+        agent(provider, dir.path(), config()).with_policy(Mode::Auto, AllowList::parse(""));
+
+    agent.run("check it", &mut |_| {}).await.expect("run");
+
+    let refusal = agent.messages()[2].content.clone();
+    assert!(
+        refusal.contains("not trusted for unattended checks"),
+        "a host that forgets the gate fails closed: {refusal}"
+    );
+    assert_eq!(agent.blocked_actions().len(), 1);
+}

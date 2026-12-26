@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/ARCHITECTURE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: c16cce1e92aaf3022e17faa10059f3e62a122ef9304e26b0fe849fd60385cadf
+  source-sha256: 377d1937b9274baffcc9ffab97877e6d796d30068fb4992a6cb3aa951462423d
 -->
 # How Niki Agent fits together
 
@@ -81,7 +81,8 @@ registered tool is dispatched through the same gate.
   Three kinds of action reach that callback. `shell` is decided per command
   against the allow-list, and guarded `Auto` also runs a simple classified
   local `cargo` check (`test`, `fmt`, `check`, `clippy`, `build`) without
-  asking. `write_file` and `edit_file` are gated as tools, and `Auto` runs one
+  asking when the workspace is trusted or the restricted sandbox confines the
+  shell process tree; otherwise it asks. `write_file` and `edit_file` are gated as tools, and `Auto` runs one
   unattended when its target resolves inside the workspace; `Manual` asks, and
   a path that leaves the workspace fails resolution and takes the asking path.
   A mutating MCP tool is always gated, because a server may reach the network
