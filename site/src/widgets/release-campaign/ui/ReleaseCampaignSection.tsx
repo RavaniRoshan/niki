@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowUpRight, Flag, GitCompare, ShieldCheck, Terminal } from 'lucide-react';
 import { BTN, GridBand, SectionEyebrow } from '../../../shared';
 import { ReleaseCampaignStage } from './ReleaseCampaignStage';
+import { VERSION } from '../../../shared/version';
 
 const DOCS_URL = 'https://niki-docs.vercel.app';
 
@@ -36,20 +37,20 @@ export function ReleaseCampaignSection() {
   return (
     <GridBand
       id="duo"
-      ariaLabel="Niki Duo source beta campaign"
+      ariaLabel="Niki Duo beta campaign"
       dataTestId="release-campaign-section"
       className="scroll-mt-[112px]"
     >
       <SectionEyebrow
         index="NEW"
-        label="Source · Niki Duo beta"
-        rightMeta="source v2.11.0-beta.1 · UNRELEASED"
+        label="Niki Duo · beta"
+        rightMeta={`v${VERSION} · PRE-RELEASE`}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-grid border-b border-grid">
         <div className="lg:col-span-7 px-5 sm:px-8 lg:px-10 py-10 lg:py-14">
           <p className="font-tech text-[11px] uppercase tracking-[0.2em] text-chart-1 dark:text-chart-2">
-            Unreleased source tree
+            Beta pre-release
           </p>
           <h2 className="mt-4 max-w-[18ch] font-display text-[34px] sm:text-[42px] lg:text-[50px] font-semibold leading-[1.05] tracking-[-0.03em] text-foreground [text-wrap:balance]">
             Two lanes. One terminal. Niki Duo is experimental.
@@ -57,9 +58,9 @@ export function ReleaseCampaignSection() {
           <p className="mt-5 max-w-[58ch] text-[14.5px] leading-relaxed text-muted-foreground">
             Start a goal, review every change while it works, and switch the
             experimental planning lane on when the job is long enough to deserve
-            a second look — always behind a visible token allowance. The
-            2.11.0-beta.1 source tree has no tagged release yet; the newest
-            published release is 2.9.0.
+            a second look — always behind a visible token allowance. {VERSION} is
+            published as a GitHub pre-release; the newest stable release is
+            2.9.0 and the unpinned installer still resolves it.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-2.5">
             <a href="/duo" className={`${BTN.base} ${BTN.primary}`}>
@@ -70,7 +71,7 @@ export function ReleaseCampaignSection() {
               Read the Duo guide
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </a>
-            <a href="/changelog#v2-11-0-beta-1" className={`${BTN.base} ${BTN.ghost}`}>
+            <a href="/changelog#v2-11-0-beta-2" className={`${BTN.base} ${BTN.ghost}`}>
               What changed in 2.11
             </a>
           </div>

@@ -61,9 +61,10 @@ install -m 755 "niki-${VERSION}-linux-x86_64/niki" "$HOME/.local/bin/niki"
 ```
 
 `SHA256SUMS` covers every archive in the release and proves the bytes match
-that release. The source tree is on `2.11.0-beta.1`, which has no tagged
-release yet; build it from source (see [Beta builds](/beta)) to try the newest
-changes.
+that release. `2.11.0-beta.2` is published as a GitHub pre-release; the newest
+stable release is `2.9.0`, so unpinned installs still resolve the stable
+release. Install the beta with `NIKI_VERSION=2.11.0-beta.2` (see
+[Beta builds](/beta)).
 
 macOS publishes `niki-<version>-macos-aarch64.tar.gz` and
 `niki-<version>-macos-x86_64.tar.gz`; the installer chooses by `uname -m`.
@@ -101,7 +102,7 @@ a container or under a dedicated user account when you need a hard boundary.
 and [Beta builds](/beta) lists the known gaps.
 
 The Duo control surface, the read-only planner worker and the optional decision
-router are in the `2.11.0-beta.1` source tree, which has no tagged release yet.
+router are in `2.11.0-beta.2`, published as a GitHub pre-release.
 The live planner is opt-in via `[duo].enabled = true`; without it `/duo` runs
 the goal in the coder lane alone. [Niki Duo](/duo) lists exactly what is wired
 today.

@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 7d24e714d6e70848978f3eeddf838bfd8e54e9fb5afb72f5efc097bac61d7b96
+  source-sha256: 43981c66e765f4eaa3568e97996a01df245727888ce066cf5bce64bcefcead80
 -->
 # Security policy
 
@@ -38,12 +38,14 @@ are credited in the advisory unless they ask not to be.
 
 | Version | Supported |
 | --- | --- |
-| 2.9.x (newest published release: 2.9.0) | Yes |
-| 2.10.x, 2.11.x | No release published; unsupported builds |
+| 2.11.x (newest published pre-release: 2.11.0-beta.2) | Yes (beta) |
+| 2.9.x (newest stable release: 2.9.0) | Yes |
+| 2.10.x | No release published; unsupported builds |
 | < 2.9 | No |
 
-The source tree is on `2.11.0-beta.1`, which has no tagged GitHub release yet.
-Security fixes target the published release until a newer version is tagged.
+The source tree is on `2.11.0-beta.2`, published as a GitHub pre-release.
+Security fixes target the published releases above; the newest stable release
+remains `2.9.0`.
 
 ## What the agent can do
 

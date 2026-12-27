@@ -42,6 +42,70 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.11.0-beta.2
+
+**This is a pre-release.** Install it with `NIKI_VERSION=2.11.0-beta.2`; the
+newest stable release remains `2.9.0`, and the unpinned installer keeps
+resolving the stable release.
+
+**Niki Duo gains its live planner worker.** With `[duo].enabled = true`,
+`/duo <outcome>` starts a separate, read-only planner beside the coder, with
+its own history and evidence-only tools. Planner findings and proposals arrive
+as typed peer messages delivered once per event id, decisions are published
+before the step that depends on them, authority decisions wait for an answer,
+and the planner sleeps after two empty turns and wakes on fresh evidence.
+`/duo pause`, `/duo resume`, `/duo recap` and `/duo answer <id>` control the
+live pair. One shared token admission ledger reserves before every coder,
+planner, retry and router request and settles reported usage afterwards;
+missing usage keeps its reservation and is shown as uncertain. `@planner` and
+`@coder` route to their own drafts, and the optional `[duo.decision]` router is
+now called from the turn loop for bounded low-risk judgments.
+
+**Goals keep identity, show evidence and recover.** `/goal` and `/duo` goals
+accept only a strict final `unmet:` report for the current revision: bare
+markers, unknown or duplicate criteria, quoted earlier markers and stale
+replies cannot close a goal. A failed or stale local check overrides a
+self-reported success. Each goal gets an id and revision, reserves tokens
+before every paid turn, and reopening a session recovers an interrupted goal
+without restarting paid work.
+
+**Reasoning effort and a live busy row.** `[models].effort`, `--effort` and
+`/effort` set low, medium or high (sent as `reasoning_effort` for
+OpenAI-compatible endpoints and `output_config.effort` for Anthropic, only when
+set). The busy row narrates the turn with a mirrored star and short phrases
+that never echo tool arguments.
+
+**Composer and steering.** `Alt+X`, the `target` palette action and `/duo target
+coder|planner` switch between drafts without losing text or cursor position;
+`/steer <text>` is the documented keyboard fallback for steering a running
+turn. The composer edits by grapheme and terminal-cell width.
+
+**Bounded providers and MCP.** Provider streams fail at the inactivity
+deadline instead of hanging, require a finish reason, and reconstruct every
+`tool_calls` entry in a frame. `[DONE]` without a finish reason is an error.
+Slow MCP startup connects in the background per server with its own timeout;
+local tools start immediately, a broken server is a warning, and cancelling a
+slow MCP call returns promptly.
+
+**Security and reliability hardening.** Guarded Auto asks before running
+repository-controlled `cargo` checks unless the workspace is trusted or the
+Linux restricted sandbox is active. Project hooks, skills and instruction files
+load only after `niki trust`. `credentials.toml` is replaced atomically with
+owner-only permissions (0600 on Unix, an owner-only ACL on Windows), and every
+child process strips credential-shaped environment names (configured provider
+names plus `*_API_KEY`, `*_KEY`, `*_KEY_ID`, `*_TOKEN`, `*_SECRET`,
+`*_PASSWORD`, `*_PASSWD`, `*_CREDENTIAL`, `*_CREDENTIALS`, case-insensitive;
+`[execution].env_keep` forwards an exact name). Headless text output strips
+terminal control and invisible characters from model answers. Installers
+verify `SHA256SUMS`, refuse traversal/link entries, and replace the binary
+atomically after verifying the candidate. The restricted profile fails closed
+everywhere and is proven by a dedicated Linux CI job that refuses to skip.
+The full-screen transcript keeps the last streamed character when a new row
+arrives in the same frame. `SECURITY.md` and `THREAT_MODEL.md` document the
+remaining boundaries and known gaps.
+
+This release also includes everything in `2.11.0-beta.1` below.
+
 ## What changed in 2.11.0-beta.1
 
 **Two peers, one terminal — Niki Duo is in beta.** `/duo <outcome>` starts a
@@ -95,7 +159,7 @@ queue, provider, tool, storage and paint. Every released archive now runs the
 installed-binary smoke turn, the platform matrix is required, and dependency
 review runs on a schedule.
 
-This is a beta pre-release; the newest stable release remains 2.10.0. Install
+This is a beta pre-release; the newest stable release remains 2.9.0. Install
 it with `NIKI_VERSION=2.11.0-beta.1` or follow the beta page.
 
 ## What changed in 2.10.0
