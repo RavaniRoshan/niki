@@ -2905,10 +2905,17 @@ fn a_worker_that_dies_mid_turn_frees_the_session() {
         "the worker is alive until the build panics"
     );
 
-    // Give the worker thread time to die inside its build, then let one drain
+    // Wait for the worker thread to die inside its build, then let one drain
     // notice the death: it must free the session and close the turn as
     // failed, so the session can accept work again.
-    std::thread::sleep(Duration::from_millis(150));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while supervisor.active_worker().alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker must report itself stopped"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     supervisor.drain();
     let rows = rows_text(supervisor.app_at(0).expect("main"));
     assert!(
