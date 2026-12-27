@@ -254,6 +254,11 @@ test('release stages a draft, verifies hosted assets, then promotes', () => {
   const release = jobBlock(RELEASE_WORKFLOW, 'release');
   assert.ok(release.includes('--draft=false'));
   assert.ok(release.includes('if [ "$is_draft" != "true" ]'));
+  // Draft releases are not reachable through /releases/tags/<tag>.
+  assert.ok(release.includes('releases?per_page=100'));
+  assert.ok(release.includes('and .draft == true) | .id'));
+  assert.ok(release.includes('release_api="repos/${repo}/releases/${release_id}"'));
+  assert.ok(!release.includes('releases/tags/v${VERSION}'));
 });
 
 test('release post-publish uses the documented install commands and public bytes', () => {

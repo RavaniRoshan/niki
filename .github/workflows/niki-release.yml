@@ -916,7 +916,15 @@ jobs:
         run: |
           set -euo pipefail
           repo="RavaniRoshan/niki"
-          release_api="repos/${repo}/releases/tags/v${VERSION}"
+          # The /releases/tags/<tag> endpoint returns 404 while a release is a
+          # draft, so resolve the draft by listing releases and use its id.
+          release_id="$(gh api "repos/${repo}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"v${VERSION}\" and .draft == true) | .id" | head -1)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no draft release exists for v${VERSION}"
+            exit 1
+          fi
+          release_api="repos/${repo}/releases/${release_id}"
 
           is_draft="$(gh api "$release_api" --jq .draft)"
           if [ "$is_draft" != "true" ]; then
