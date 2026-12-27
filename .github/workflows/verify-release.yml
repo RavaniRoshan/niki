@@ -247,4 +247,4 @@ jobs:
           if ($installedHash -ne $archiveHash) { throw "installed binary does not match the public archive's binary" }
           & $env:NIKI_INSTALLED_BIN --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "--help exited $LASTEXITCODE" }
-          Write-Host "verified $archive: checksum, attestation, installed bytes ($installedHash), --help"
+          Write-Host "verified ${archive}: checksum, attestation, installed bytes ($installedHash), --help"
