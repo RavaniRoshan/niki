@@ -252,7 +252,8 @@ test('release stages a draft, verifies hosted assets, then promotes', () => {
   assert.ok(candidate.includes('if [ "$installed_hash" != "$archive_hash" ]'));
 
   const release = jobBlock(RELEASE_WORKFLOW, 'release');
-  assert.ok(release.includes('--draft=false'));
+  assert.ok(release.includes('gh api -X PATCH "$release_api" -F draft=false'));
+  assert.ok(!release.includes('gh release edit'));
   assert.ok(release.includes('if [ "$is_draft" != "true" ]'));
   // Draft releases are not reachable through /releases/tags/<tag>.
   assert.ok(release.includes('releases?per_page=100'));

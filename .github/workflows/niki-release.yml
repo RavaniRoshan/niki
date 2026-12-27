@@ -974,7 +974,8 @@ jobs:
           }
           check_tag optional
 
-          gh release edit "v${VERSION}" --repo "$repo" --draft=false
+          # PATCH by release id: the CLI edit command looks up by tag, which 404s for drafts.
+          gh api -X PATCH "$release_api" -F draft=false >/dev/null
 
           is_draft="$(gh api "$release_api" --jq .draft)"
           if [ "$is_draft" != "false" ]; then
