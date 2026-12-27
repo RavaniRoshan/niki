@@ -15,7 +15,7 @@ niki-workspace = { path = "../niki-workspace" }
 regex.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
 
