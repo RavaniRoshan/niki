@@ -534,10 +534,13 @@ jobs:
           # unverified-local opt-in.
           binary_name="${{ matrix.binary }}"
           binary_path="$extract/$stage/$binary_name"
+          # Hash through stdin: GNU sha256sum prefixes the digest with a
+          # backslash when the path itself contains backslashes (Windows
+          # RUNNER_TEMP), which would make SHA256SUMS malformed for PowerShell.
           if command -v sha256sum >/dev/null 2>&1; then
-            binary_hash="$(sha256sum "$binary_path" | awk '{print $1}')"
+            binary_hash="$(sha256sum < "$binary_path" | awk '{print $1}')"
           else
-            binary_hash="$(shasum -a 256 "$binary_path" | awk '{print $1}')"
+            binary_hash="$(shasum -a 256 < "$binary_path" | awk '{print $1}')"
           fi
           printf '%s  %s\n' "$binary_hash" "$binary_name" > "$extract/$stage/SHA256SUMS"
 
@@ -805,9 +808,9 @@ jobs:
 
           sha256_of() {
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1" | awk '{print $1}'
+              sha256sum < "$1" | awk '{print $1}'
             else
-              shasum -a 256 "$1" | awk '{print $1}'
+              shasum -a 256 < "$1" | awk '{print $1}'
             fi
           }
 
@@ -1124,9 +1127,9 @@ jobs:
 
           sha256_of() {
             if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1" | awk '{print $1}'
+              sha256sum < "$1" | awk '{print $1}'
             else
-              shasum -a 256 "$1" | awk '{print $1}'
+              shasum -a 256 < "$1" | awk '{print $1}'
             fi
           }
 

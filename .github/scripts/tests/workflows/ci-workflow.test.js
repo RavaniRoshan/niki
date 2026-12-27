@@ -220,6 +220,17 @@ test('release platform gates run native candidate tests and installer tests', ()
   assert.ok(gates.includes('shell: pwsh'));
 });
 
+test('release hashes files through stdin so Windows paths cannot escape the digest', () => {
+  assert.ok(
+    !/sha256sum\s+"\$/m.test(RELEASE_WORKFLOW),
+    'sha256sum must not receive a path: GNU coreutils prefixes the digest with a backslash for Windows paths',
+  );
+  assert.ok(!/shasum -a 256\s+"\$/m.test(RELEASE_WORKFLOW));
+  assert.ok(RELEASE_WORKFLOW.includes('sha256sum < "$binary_path"'));
+  assert.ok(RELEASE_WORKFLOW.includes('sha256sum < "$1"'));
+  assert.ok(RELEASE_WORKFLOW.includes('shasum -a 256 < "$1"'));
+});
+
 test('release stages a draft, verifies hosted assets, then promotes', () => {
   const stage = jobBlock(RELEASE_WORKFLOW, 'stage');
   assert.ok(stage.includes('draft: true'));
