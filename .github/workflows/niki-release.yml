@@ -974,8 +974,9 @@ jobs:
           }
           check_tag optional
 
-          # PATCH by release id: the CLI edit command looks up by tag, which 404s for drafts.
-          gh api -X PATCH "$release_api" -F draft=false >/dev/null
+          # PATCH by release id and name the tag explicitly: omitting tag_name
+          # makes GitHub answer 404 instead of publishing the draft.
+          gh api -X PATCH "$release_api" -f tag_name="v${VERSION}" -F draft=false >/dev/null
 
           is_draft="$(gh api "$release_api" --jq .draft)"
           if [ "$is_draft" != "false" ]; then
