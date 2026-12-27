@@ -1,0 +1,250 @@
+# Verify a published Niki Agent release on every advertised platform.
+#
+# Manual dispatch only. Each platform installs the public release with the
+# literal README pinned installer command, downloads the public archive and
+# SHA256SUMS, verifies the checksum and the build-provenance attestation, and
+# compares the installed binary with the archive's binary. Read-only.
+
+name: "🔍 Verify published release"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        description: "Version without the leading v (e.g. 2.11.0-beta.2)"
+      source_digest:
+        required: true
+        description: "Commit the release tag points at (full SHA)"
+      source_ref:
+        required: false
+        default: "refs/heads/niki-agent"
+        description: "Attestation source ref used by the release build"
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  verify-published:
+    name: "🔍 verify published (${{ matrix.platform }}-${{ matrix.arch }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            arch: x86_64
+            ext: tar.gz
+          - os: macos-26
+            platform: macos
+            arch: aarch64
+            ext: tar.gz
+          - os: macos-26-intel
+            platform: macos
+            arch: x86_64
+            ext: tar.gz
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            ext: zip
+    steps:
+      - name: Resolve the version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          SOURCE_DIGEST: ${{ inputs.source_digest }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          case "$version" in
+            ''|*[!0-9A-Za-z._-]*) echo "::error::invalid release version: '$version'"; exit 1 ;;
+          esac
+          case "$SOURCE_DIGEST" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+            *) echo "::error::source_digest must be a full 40-character commit SHA"; exit 1 ;;
+          esac
+          if [ -z "$SOURCE_REF" ]; then echo "::error::source_ref is required"; exit 1; fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install the public release with the README command (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          installed=0
+          for attempt in 1 2 3 4 5; do
+            set +e
+            curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
+              | NIKI_VERSION="$VERSION" bash
+            rc=$?
+            set -e
+            echo "install attempt $attempt exit=$rc"
+            if [ -x "$HOME/.local/niki/bin/niki" ]; then installed=1; break; fi
+            sleep 3
+          done
+          if [ "$installed" != "1" ]; then
+            echo "::error::the documented install command did not install the release"
+            exit 1
+          fi
+          binary="$HOME/.local/niki/bin/niki"
+          actual="$("$binary" --version | tr -d '\r')"
+          if [ "$actual" != "niki ${VERSION}" ]; then
+            echo "::error::installed binary reports '$actual', expected 'niki ${VERSION}'"
+            exit 1
+          fi
+          echo "installed: $actual"
+          echo "NIKI_INSTALLED_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: Install the public release with the README command (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:NIKI_VERSION = $env:VERSION
+          $installed = $false
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
+            } catch {
+              Write-Host "install attempt $attempt failed: $_"
+            }
+            $candidate = Join-Path $env:LOCALAPPDATA 'niki\bin\niki.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $installed = $true; break }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $installed) { throw "the documented install command did not install the release" }
+          $binary = Join-Path $env:LOCALAPPDATA 'niki\bin\niki.exe'
+          $actual = ((& $binary --version) | Out-String).Trim()
+          if ($actual -ne "niki $($env:VERSION)") {
+            throw "installed binary reports '$actual', expected 'niki $($env:VERSION)'"
+          }
+          Write-Host "installed: $actual"
+          Add-Content -Path $env:GITHUB_ENV -Value "NIKI_INSTALLED_BIN=$binary"
+
+      - name: Verify the public archive, attestation and installed bytes (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SOURCE_DIGEST: ${{ inputs.source_digest }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          archive="niki-${VERSION}-${{ matrix.platform }}-${{ matrix.arch }}.${{ matrix.ext }}"
+          base="https://github.com/RavaniRoshan/niki/releases/download/v${VERSION}"
+          dl="$RUNNER_TEMP/public-release"
+          rm -rf "$dl" && mkdir -p "$dl"
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL -o "$dl/SHA256SUMS" "${base}/SHA256SUMS" \
+              && curl -fsSL -o "$dl/$archive" "${base}/${archive}"; then
+              ok=1
+              break
+            fi
+            sleep 3
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::could not download the public release assets"
+            exit 1
+          fi
+          expected_hash="$(awk -v name="$archive" '$2 == name { print $1; exit }' "$dl/SHA256SUMS")"
+          test -n "$expected_hash"
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual_hash="$(sha256sum < "$dl/$archive" | awk '{print $1}')"
+          else
+            actual_hash="$(shasum -a 256 < "$dl/$archive" | awk '{print $1}')"
+          fi
+          if [ "$actual_hash" != "$expected_hash" ]; then
+            echo "::error::public archive checksum mismatch for $archive"
+            exit 1
+          fi
+          echo "public checksum ok: $archive ($actual_hash)"
+          for subject in "$archive" SHA256SUMS; do
+            gh attestation verify "$dl/$subject" \
+              --repo RavaniRoshan/niki \
+              --signer-workflow RavaniRoshan/niki/.github/workflows/niki-release.yml \
+              --source-digest "$SOURCE_DIGEST" \
+              --source-ref "$SOURCE_REF" \
+              --deny-self-hosted-runners
+            echo "public attestation ok: $subject"
+          done
+          extract="$RUNNER_TEMP/public-extract"
+          rm -rf "$extract" && mkdir -p "$extract"
+          tar -xzf "$dl/$archive" -C "$extract"
+          archive_binary="$(find "$extract" -type f -name niki | head -1)"
+          test -n "$archive_binary"
+          if command -v sha256sum >/dev/null 2>&1; then
+            installed_hash="$(sha256sum < "$NIKI_INSTALLED_BIN" | awk '{print $1}')"
+            archive_hash="$(sha256sum < "$archive_binary" | awk '{print $1}')"
+          else
+            installed_hash="$(shasum -a 256 < "$NIKI_INSTALLED_BIN" | awk '{print $1}')"
+            archive_hash="$(shasum -a 256 < "$archive_binary" | awk '{print $1}')"
+          fi
+          if [ "$installed_hash" != "$archive_hash" ]; then
+            echo "::error::installed binary does not match the public archive's binary"
+            exit 1
+          fi
+          "$NIKI_INSTALLED_BIN" --help >/dev/null
+          echo "verified $archive: checksum, attestation, installed bytes ($installed_hash), --help"
+
+      - name: Verify the public archive, attestation and installed bytes (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+          SOURCE_DIGEST: ${{ inputs.source_digest }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "niki-$($env:VERSION)-windows-x86_64.zip"
+          $base = "https://github.com/RavaniRoshan/niki/releases/download/v$($env:VERSION)"
+          $dl = Join-Path $env:RUNNER_TEMP 'public-release'
+          if (Test-Path -LiteralPath $dl) { Remove-Item -LiteralPath $dl -Recurse -Force }
+          New-Item -ItemType Directory -Path $dl -Force | Out-Null
+          $ok = $false
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile (Join-Path $dl 'SHA256SUMS')
+              Invoke-WebRequest -Uri "$base/$archive" -OutFile (Join-Path $dl $archive)
+              $ok = $true
+              break
+            } catch {
+              Write-Host "download attempt $attempt failed: $_"
+            }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $ok) { throw "could not download the public release assets" }
+          $sums = Get-Content -LiteralPath (Join-Path $dl 'SHA256SUMS')
+          $line = $sums | Where-Object { ($_ -split '\s+', 2)[1].Trim().TrimStart('*') -eq $archive } | Select-Object -First 1
+          if (-not $line) { throw "SHA256SUMS has no entry for $archive" }
+          $expected = ($line -split '\s+', 2)[0].Trim().ToLowerInvariant()
+          $actual = (Get-FileHash -LiteralPath (Join-Path $dl $archive) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "public archive checksum mismatch for $archive" }
+          Write-Host "public checksum ok: $archive ($actual)"
+          foreach ($subject in @($archive, 'SHA256SUMS')) {
+            gh attestation verify (Join-Path $dl $subject) --repo RavaniRoshan/niki --signer-workflow RavaniRoshan/niki/.github/workflows/niki-release.yml --source-digest $env:SOURCE_DIGEST --source-ref $env:SOURCE_REF --deny-self-hosted-runners
+            if ($LASTEXITCODE -ne 0) { throw "attestation verification failed for $subject" }
+            Write-Host "public attestation ok: $subject"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'public-extract'
+          if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
+          Expand-Archive -Path (Join-Path $dl $archive) -DestinationPath $extract
+          $archiveBinary = Get-ChildItem -Path $extract -Recurse -Filter 'niki.exe' | Select-Object -First 1
+          if (-not $archiveBinary) { throw "archive contains no niki.exe" }
+          $installedHash = (Get-FileHash -LiteralPath $env:NIKI_INSTALLED_BIN -Algorithm SHA256).Hash.ToLowerInvariant()
+          $archiveHash = (Get-FileHash -LiteralPath $archiveBinary.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($installedHash -ne $archiveHash) { throw "installed binary does not match the public archive's binary" }
+          & $env:NIKI_INSTALLED_BIN --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "--help exited $LASTEXITCODE" }
+          Write-Host "verified $archive: checksum, attestation, installed bytes ($installedHash), --help"
