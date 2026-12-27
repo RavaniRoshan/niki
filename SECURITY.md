@@ -33,12 +33,14 @@ are credited in the advisory unless they ask not to be.
 
 | Version | Supported |
 | --- | --- |
-| 2.9.x (newest published release: 2.9.0) | Yes |
-| 2.10.x, 2.11.x | No release published; unsupported builds |
+| 2.11.x (newest published pre-release: 2.11.0-beta.2) | Yes (beta) |
+| 2.9.x (newest stable release: 2.9.0) | Yes |
+| 2.10.x | No release published; unsupported builds |
 | < 2.9 | No |
 
-The source tree is on `2.11.0-beta.1`, which has no tagged GitHub release yet.
-Security fixes target the published release until a newer version is tagged.
+The source tree is on `2.11.0-beta.2`, published as a GitHub pre-release.
+Security fixes target the published releases above; the newest stable release
+remains `2.9.0`.
 
 ## What the agent can do
 

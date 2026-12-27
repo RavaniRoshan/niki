@@ -8,7 +8,7 @@ See every change it makes, hunk by hunk, while it works.
 Point at a line and redirect it mid-turn. Undo a turn in one command.
 One native binary, eleven providers, sessions on your disk.
 
-[![Release](https://img.shields.io/badge/release-v2.9.0-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki/releases)
+[![Release](https://img.shields.io/badge/release-v2.11.0-beta.2-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki/releases)
 [![Rust](https://img.shields.io/badge/rust-2024-b7410e?style=flat-square)](rust/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-silver?style=flat-square)](LICENSE)
 
@@ -79,9 +79,10 @@ niki --model ollama:qwen2.5-coder:7b
 
 ## What's new in the 2.11 beta
 
-The source tree is on `2.11.0-beta.1`. No pre-release is tagged on GitHub
-yet: the newest published release is `2.9.0`, and these changes are available
-today only by building from source. See [Beta](#beta).
+`2.11.0-beta.2` is published as a GitHub pre-release. The newest stable
+release is still `2.9.0`, so the unpinned installer keeps installing the
+stable release; install the beta with `NIKI_VERSION=2.11.0-beta.2`. See
+[Beta](#beta).
 
 - **Niki Duo (beta).** `/duo <outcome>` switches on the experimental planning
   lane after a visible token warning. The planner is a separate, read-only
@@ -158,21 +159,24 @@ for your platform, verifies it against the release's `SHA256SUMS`, and installs
 the exact `export PATH=...` line to add to your shell profile; pass
 `NIKI_SHELL=1` on Linux or macOS to append it to `~/.bashrc` and `~/.zshrc`.
 On Windows the installer adds the directory to the current PowerShell
-session's `PATH` and prints the permanent step. To pin a release, pass its
-version without a leading `v`:
+session's `PATH` and prints the permanent step. The unpinned installer
+resolves the newest stable release (`2.9.0`). To pin a release — for example
+the current beta pre-release `2.11.0-beta.2` — pass its version without a
+leading `v`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.9.0 bash
+  | NIKI_VERSION=2.11.0-beta.2 bash
 ```
 
 ```powershell
-$env:NIKI_VERSION = "2.9.0"
+$env:NIKI_VERSION = "2.11.0-beta.2"
 irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
-After installing, `niki --version` prints `niki 2.9.0` when `~/.local/niki/bin`
-is on `PATH`. To remove Niki, delete `~/.local/niki` and `~/.niki`
+After installing, `niki --version` prints `niki 2.9.0` for the stable default
+or `niki 2.11.0-beta.2` for that pin, when `~/.local/niki/bin` is on `PATH`.
+To remove Niki, delete `~/.local/niki` and `~/.niki`
 (`%LOCALAPPDATA%\niki` and `%USERPROFILE%\.niki` on Windows), remove any
 `~/.local/bin/niki` you placed by hand, and delete the added `PATH` line from
 your shell profile or Windows user environment.
@@ -294,24 +298,28 @@ Niki is usable today and still moving. A beta build is published as a tagged
 GitHub pre-release: it passes the same Rust test gate as a stable release but
 may change behaviour between builds.
 
-There is **no published beta pre-release right now**. The newest published
-release is `2.9.0`; the source tree carries `2.11.0-beta.1` (Niki Duo,
-`/goal`, guarded Auto and the workspace review upgrades) with no matching
-GitHub tag yet. To try those changes today, build from source:
+The current beta is **`2.11.0-beta.2`**, published as a GitHub pre-release on
+2026-12-27. The newest stable release remains `2.9.0`, and the unpinned
+installer resolves the stable release. Install the beta by pinning its version
+(no leading `v`) so a stable release is never picked up by accident:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
+  | NIKI_VERSION=2.11.0-beta.2 bash
+```
+
+```powershell
+$env:NIKI_VERSION = "2.11.0-beta.2"
+irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
+```
+
+To build the source tree instead:
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki.git
 cd niki/rust
 cargo build --release -p niki --bin niki
-./target/release/niki --version   # niki 2.11.0-beta.1
-```
-
-When a pre-release is tagged, install it by pinning its version (no leading
-`v`) so a stable release is never picked up by accident:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
-  | NIKI_VERSION=<version> bash
+./target/release/niki --version   # niki 2.11.0-beta.2
 ```
 
 Known gaps, the support matrix, and how to report a problem are on the

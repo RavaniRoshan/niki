@@ -4,9 +4,10 @@ Two routes: the release archive, which requires no toolchain, and a source
 build, which is for developing Niki itself, trying unreleased source, or a
 platform with no archive.
 
-The newest published release is **2.9.0**. The source tree is on
-`2.11.0-beta.1`; no pre-release is tagged on GitHub yet, so the installer and
-download links resolve `2.9.0` until a newer release is published.
+The newest stable release is **2.9.0**; the newest pre-release is
+**2.11.0-beta.2**. The unpinned installer and download links resolve the newest
+stable release (`2.9.0`); install the beta by pinning
+`NIKI_VERSION=2.11.0-beta.2`.
 
 ## One-line installer
 
@@ -48,15 +49,16 @@ niki --version
 # niki 2.9.0
 ```
 
-To pin a release (the version has no leading `v`):
+To pin a release (the version has no leading `v`) — for example the current
+beta pre-release:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.9.0 bash
+  | NIKI_VERSION=2.11.0-beta.2 bash
 ```
 
 ```powershell
-$env:NIKI_VERSION = "2.9.0"
+$env:NIKI_VERSION = "2.11.0-beta.2"
 irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
@@ -92,7 +94,7 @@ gh attestation verify "niki-${VERSION}-linux-x86_64.tar.gz" -R RavaniRoshan/niki
 `SHA256SUMS` proves the archive bytes match the release; it comes from the same
 release and is not independent publisher identity. `v2.9.0` was published
 before attestation was added, so the verify command reports no attestation for
-it; releases built by the current workflow carry one.
+it; `v2.11.0-beta.2` and later releases built by the current workflow carry one.
 
 Then put the binary on `PATH` yourself:
 
@@ -145,9 +147,9 @@ quarantine attribute, so it runs directly; a browser download may need
 
 ## From source (including unreleased source)
 
-The source tree is on `2.11.0-beta.1` and has no tagged release yet. Building
-it needs Rust 1.89 or newer; `target/release/niki` is the whole product, and
-nothing else has to be installed beside it:
+The source tree is on `2.11.0-beta.2`, which is also published as a
+pre-release. Building it needs Rust 1.89 or newer; `target/release/niki` is the
+whole product, and nothing else has to be installed beside it:
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki.git
@@ -158,10 +160,10 @@ cargo test -j 2 --workspace
 cargo build --release -p niki --bin niki
 mkdir -p "$HOME/.local/niki/bin"
 install -m 755 target/release/niki "$HOME/.local/niki/bin/niki"
-./target/release/niki --version   # niki 2.11.0-beta.1
+./target/release/niki --version   # niki 2.11.0-beta.2
 ```
 
-See the [beta page](/beta) for what is in `2.11.0-beta.1` and its known gaps.
+See the [beta page](/beta) for what is in `2.11.0-beta.2` and its known gaps.
 
 ## Confirm the binary
 

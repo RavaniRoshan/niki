@@ -9,5 +9,5 @@
 // `scripts/prerender.mjs` reads VERSION with a regex, so keep the literal shape
 // `VERSION = '<version>'`. `bun run check:version` fails when either constant
 // drifts from its source.
-export const VERSION = '2.11.0-beta.1';
-export const PUBLISHED_VERSION = '2.9.0';
+export const VERSION = '2.11.0-beta.2';
+export const PUBLISHED_VERSION = '2.11.0-beta.2';

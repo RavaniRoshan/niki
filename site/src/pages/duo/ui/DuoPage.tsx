@@ -180,15 +180,15 @@ function SectionIntro({ title, children }: { title: string; children: React.Reac
 export function DuoPage() {
   return (
     <PageShell
-      title="Niki Duo (source beta)"
-      description={`Niki Duo ${VERSION} (unreleased source): goals that keep moving until their criteria hold, with an experimental read-only planning lane, typed peer messages and a visible token allowance.`}
+      title="Niki Duo (beta)"
+      description={`Niki Duo ${VERSION} (beta pre-release): goals that keep moving until their criteria hold, with an experimental read-only planning lane, typed peer messages and a visible token allowance.`}
     >
       <div className="mx-auto w-full max-w-[1100px] px-5 py-8 md:px-8 md:py-12">
         <Card>
           <SectionEyebrow
             index="NEW"
-            label="Niki Duo · source beta"
-            rightMeta={`source v${VERSION} · UNRELEASED`}
+            label="Niki Duo · beta"
+            rightMeta={`v${VERSION} · PRE-RELEASE`}
           />
 
           <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-2 lg:divide-x lg:divide-y-0">
@@ -208,7 +208,7 @@ export function DuoPage() {
               <div className="mt-7 flex flex-wrap items-center gap-2.5">
                 <a href="/download" className={`${BTN.base} ${BTN.primary}`}>
                   <Download className="w-4 h-4" aria-hidden="true" />
-                  Download stable v{PUBLISHED_VERSION}
+                  Download v{PUBLISHED_VERSION}
                 </a>
                 <a href={`${DOCS_URL}/duo`} className={`${BTN.base} ${BTN.secondary}`}>
                   Read the Duo guide
@@ -556,8 +556,8 @@ export function DuoPage() {
           <Card>
             <SectionEyebrow
               index="05"
-              label="In this source tree"
-              rightMeta={`source v${VERSION} · HONEST SCOPE`}
+              label="In this beta"
+              rightMeta={`v${VERSION} · HONEST SCOPE`}
             />
             <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               <div className="p-6 sm:p-8 lg:col-span-7 lg:p-10">
@@ -565,9 +565,9 @@ export function DuoPage() {
                   What is working today.
                 </h2>
                 <p className="mt-3 max-w-[58ch] text-[14px] leading-relaxed text-muted-foreground">
-                  Niki Duo is in the 2.11.0-beta.1 source tree with the goal loop, the control
-                  surface and the opt-in planner worker. No GitHub pre-release is tagged yet; the
-                  newest published release is v{PUBLISHED_VERSION}.
+                  Niki Duo is in {VERSION}, published as a GitHub pre-release, with the goal loop,
+                  the control surface and the opt-in planner worker. The unpinned installer still
+                  resolves the newest stable release.
                 </p>
                 <ul className="mt-6 divide-y divide-grid border-y border-grid">
                   {BETA_SHIPPED.map((item) => (
@@ -655,7 +655,7 @@ export function DuoPage() {
             <SectionEyebrow
               index="GET STARTED"
               label="Build the source tree"
-              rightMeta={`source v${VERSION}`}
+              rightMeta={`v${VERSION}`}
             />
             <div className="grid grid-cols-1 divide-y divide-grid lg:grid-cols-12 lg:divide-x lg:divide-y-0">
               <div className="p-6 sm:p-8 lg:col-span-7 lg:p-10">
@@ -663,16 +663,16 @@ export function DuoPage() {
                   Give it a goal. Watch it finish.
                 </h2>
                 <p className="mt-4 max-w-[56ch] text-[14px] leading-relaxed text-muted-foreground">
-                  No beta pre-release is tagged yet. Build the 2.11.0-beta.1 source tree (Rust 1.89
-                  or newer), run niki in your repository, and type
+                  Install {VERSION} or build the source tree (Rust 1.89 or newer), run niki in your
+                  repository, and type
                   <code className="mx-1 font-mono text-[12px] text-foreground">/duo &lt;outcome&gt;</code>
-                  with criteria your tests can prove. Stable v{PUBLISHED_VERSION} stays available on
+                  with criteria your tests can prove. The newest stable release stays available on
                   the download page.
                 </p>
                 <div className="mt-6 flex flex-wrap items-center gap-2.5">
                   <a href="/download" className={`${BTN.base} ${BTN.primary}`}>
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    Download stable v{PUBLISHED_VERSION}
+                    Download v{PUBLISHED_VERSION}
                   </a>
                   <a href={GITHUB_URL} className={`${BTN.base} ${BTN.secondary}`} rel="noreferrer">
                     GitHub
@@ -697,7 +697,7 @@ export function DuoPage() {
                 <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
                   The binary lands at <code className="font-mono text-[11px] text-foreground">rust/target/release/niki</code>.
                   Set <code className="font-mono text-[11px] text-foreground">[duo].enabled = true</code> in
-                  config.toml for the live planner worker, or install stable v{PUBLISHED_VERSION} from the{' '}
+                  config.toml for the live planner worker, or install v{PUBLISHED_VERSION} from the{' '}
                   <a href="/download" className="underline decoration-grid-strong underline-offset-2 hover:text-foreground">
                     download page
                   </a>

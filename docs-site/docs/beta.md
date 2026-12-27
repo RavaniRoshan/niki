@@ -13,20 +13,28 @@ who want the newest fixes and are willing to report what breaks.
 
 | What | Version | Where it lives |
 | --- | --- | --- |
-| Newest published release | `2.9.0` | GitHub release `v2.9.0` and the one-line installer |
-| Source tree | `2.11.0-beta.1` | `rust/Cargo.toml` on `niki-agent`; **no GitHub pre-release tagged yet** |
+| Newest stable release | `2.9.0` | GitHub release `v2.9.0` and the unpinned one-line installer |
+| Newest beta pre-release | `2.11.0-beta.2` | GitHub pre-release `v2.11.0-beta.2`; install with `NIKI_VERSION=2.11.0-beta.2` |
+| Source tree | `2.11.0-beta.2` | `rust/Cargo.toml` on `niki-agent` |
 
-`2.10.0` and `2.11.0-beta.1` have no tagged GitHub release, so the installer
-and download links resolve `2.9.0` until a newer release is published. The
-`2.11.0-beta.1` source tree carries Niki Duo (`/goal` and the experimental
-`/duo` control surface), guarded Auto as the default approval mode, and the
-workspace review upgrades. Build it from source to try those today:
+`2.10.0` has no tagged GitHub release. The `2.11.0-beta.2` pre-release carries
+Niki Duo (`/goal` and the experimental `/duo` control surface with its live
+planner worker), guarded Auto as the default approval mode, reasoning effort,
+and the workspace review upgrades. The unpinned installer still resolves the
+newest stable release (`2.9.0`); to install the beta, pin it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
+  | NIKI_VERSION=2.11.0-beta.2 bash
+```
+
+To build it from source:
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki.git
 cd niki/rust
 cargo build --release -p niki --bin niki
-./target/release/niki --version   # niki 2.11.0-beta.1
+./target/release/niki --version   # niki 2.11.0-beta.2
 ```
 
 Requires Rust 1.89 or newer. See [Install](/getting-started/install) for the
@@ -34,8 +42,8 @@ stable one-line installer and for placing a source build on `PATH`.
 
 ## Supported platforms
 
-The published `2.9.0` release ships four archives; the source build works on
-the same platforms with a Rust toolchain.
+The published `2.9.0` stable release and `2.11.0-beta.2` pre-release ship four
+archives; the source build works on the same platforms with a Rust toolchain.
 
 | Platform | Artifact | How it is checked |
 | --- | --- | --- |
@@ -51,20 +59,19 @@ quarantine attribute; a browser download may need the Gatekeeper prompt or
 
 ## Installing a beta
 
-When a pre-release is tagged, pin its exact version with `NIKI_VERSION` (no
-leading `v`). The command below is the pattern; replace `2.11.0-beta.1` with
-the tag you are testing once that tag exists. Pinning matters: without it the
-installer resolves the newest stable release, never a pre-release.
+Pin the exact pre-release version with `NIKI_VERSION` (no leading `v`).
+Pinning matters: without it the installer resolves the newest stable release,
+never a pre-release.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.11.0-beta.1 bash
+  | NIKI_VERSION=2.11.0-beta.2 bash
 ```
 
 On Windows, pass the same value to the PowerShell installer:
 
 ```powershell
-$env:NIKI_VERSION = "2.11.0-beta.1"
+$env:NIKI_VERSION = "2.11.0-beta.2"
 irm https://raw.githubusercontent.com/RavaniRoshan/niki/niki-agent/install/install.ps1 | iex
 ```
 
@@ -83,8 +90,8 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
 
 ## What to try
 
-- Install `2.9.0` or build the source tree, run `niki`, and complete one turn
-  with your own provider key.
+- Install `2.9.0` (stable) or `2.11.0-beta.2` (pre-release), run `niki`, and
+  complete one turn with your own provider key.
 - Ask it to edit two files and run a command; answer the approval card with
   `y` (once), `s` (session), and `d` (refuse) at different moments.
 - Run `niki doctor` and `niki --version`; both should agree with what you
@@ -101,10 +108,10 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
   even in YOLO mode.
 - Add a `[status_line]` program to `config.toml` and watch the footer take its
   first line; see the [status line](/status-line) page.
-- In the source build, start a goal with `/goal <outcome>` and criteria lines
+- In the beta, start a goal with `/goal <outcome>` and criteria lines
   (`C1: …`); each turn should end with an `unmet:` line and continue until the
   criteria hold.
-- In the source build, try `/duo <outcome>` with criteria to see the
+- In the beta, try `/duo <outcome>` with criteria to see the
   experimental warning and the planner lane state machine; set
   `[duo].enabled = true` in `config.toml` to start the live read-only planner
   worker. See [Niki Duo](/duo) for what is wired.
